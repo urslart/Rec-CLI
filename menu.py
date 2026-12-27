@@ -63,8 +63,8 @@ def display_screen_menu(clip_seconds: int = 120) -> str:
         "  [white]1.[/white] Screen Only\n"
         "  [white]2.[/white] Screen + System Audio\n"
         "  [white]3.[/white] Screen + System Audio + Microphone\n"
-        f"  [white]4.[/white] Retroactive Recording ({clip_seconds}s Pre-Buffer): Screen + System Audio + Microphone\n"
-        f"  [white]5.[/white] Retroactive Recording ({clip_seconds}s Pre-Buffer): Screen + System Audio\n"
+        f"  [white]4.[/white] Retroactive ({clip_seconds}s): Screen + System Audio + Mic\n"
+        f"  [white]5.[/white] Retroactive ({clip_seconds}s): Screen + System Audio\n"
         "  [white]6.[/white] Back\n"
     )
     console.print(Panel(menu_text, border_style="bright_blue"))

@@ -98,11 +98,11 @@ class ClipMenuTests(unittest.TestCase):
         self.assertEqual(choice, "4")
         text = output.getvalue()
         self.assertIn(
-            "Retroactive Recording (120s Pre-Buffer): Screen + System Audio + Microphone",
+            "Retroactive (120s): Screen + System Audio + Mic",
             text,
         )
         self.assertIn(
-            "Retroactive Recording (120s Pre-Buffer): Screen + System Audio",
+            "Retroactive (120s): Screen + System Audio",
             text,
         )
         self.assertEqual(ask.call_args[1]["choices"], ["1", "2", "3", "4", "5", "6"])
