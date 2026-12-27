@@ -28,7 +28,7 @@ Clone the repository and run the Linux installer:
 
 ```bash
 git clone https://github.com/urslart/Rec-CLI.git
-cd RecCLI
+cd Rec-CLI
 ./install.sh
 ```
 
