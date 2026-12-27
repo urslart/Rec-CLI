@@ -32,3 +32,9 @@ ts	id	event	commit	hash	note	result
 2026-12-27T11:30:18Z	clip-duration-bound	sync	e07b76c	29f68170a5fcaee4	Removed FFmpeg 9.1 incompatible -thread_queue_size input flag	holds
 2026-12-27T11:30:18Z	ring-buffer-bound	sync	e07b76c	fda2b4dbe6801123	Removed FFmpeg 9.1 incompatible -thread_queue_size input flag	holds
 2026-12-27T11:30:18Z	promote-cleanup	sync	e07b76c	fda2b4dbe6801123	Removed FFmpeg 9.1 incompatible -thread_queue_size input flag	holds
+2026-12-27T11:35:30Z	clip-duration-bound	run	e379a55	b998bee1ea8346e8	exit 0, 0.2 s	holds
+2026-12-27T11:35:30Z	ring-buffer-bound	run	e379a55	77574dd60a4abaea	exit 0, 0.1 s	holds
+2026-12-27T11:35:30Z	promote-cleanup	run	e379a55	77574dd60a4abaea	exit 0, 0.1 s	holds
+2026-12-27T11:35:31Z	clip-duration-bound	sync	e379a55	b998bee1ea8346e8	Added stderr logging for X11 and audio ffmpeg pipelines	holds
+2026-12-27T11:35:31Z	ring-buffer-bound	sync	e379a55	77574dd60a4abaea	Added stderr logging for X11 and audio ffmpeg pipelines	holds
+2026-12-27T11:35:31Z	promote-cleanup	sync	e379a55	77574dd60a4abaea	Added stderr logging for X11 and audio ffmpeg pipelines	holds

@@ -265,6 +265,31 @@ class ClipSessionTests(unittest.TestCase):
             self.assertGreaterEqual(dur, 5.5)
             self.assertLessEqual(dur, 6.5)
 
+    def test_audio_pipeline_immediate_exit_surfaces_ffmpeg_stderr(self):
+        class _FakeDeadProc:
+            def __init__(self, stderr_file):
+                stderr_file.write(b"Error opening input pulse: Connection refused\n")
+                stderr_file.flush()
+
+            def poll(self):
+                return 1
+
+        with tempfile.TemporaryDirectory() as tmp:
+            session = AudioClipSession(
+                Config(output_folder=tmp),
+                output_folder=tmp,
+                record_system=True,
+                record_mic=False,
+            )
+
+            def fake_popen(cmd, **kwargs):
+                return _FakeDeadProc(kwargs["stderr"])
+
+            with patch.object(clip, "_get_pipewire_monitor", return_value="sink.monitor"):
+                with patch.object(clip.subprocess, "Popen", side_effect=fake_popen):
+                    self.assertFalse(session.start())
+            self.assertIn("Connection refused", session.error or "")
+
     def test_failed_start_cleans_temp_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
             def factory(**kwargs):

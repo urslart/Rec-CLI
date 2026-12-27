@@ -223,6 +223,17 @@ def _concat_chunks_ffmpeg(
             pass
 
 
+def _read_log_tail(log_path: Optional[Path], limit: int = 300) -> str:
+    """Return the tail of a subprocess stderr log file if readable."""
+    if log_path is None or not log_path.exists():
+        return ""
+    try:
+        text = log_path.read_text(errors="replace").strip()
+        return text[-limit:] if text else ""
+    except OSError:
+        return ""
+
+
 def _stop_process_gracefully(proc: Optional[subprocess.Popen], timeout: float = 8.0) -> None:
     """Stop an ffmpeg/wf-recorder subprocess cleanly so it flushes the active segment."""
     if proc is None:
@@ -819,15 +830,32 @@ class ScreenClipSession(_BaseClipSession):
             "1",
             seg_pattern,
         ]
+        ff_log = self._temp_dir / "ffmpeg_stderr.log"
+        self._ffmpeg_log_path = ff_log
+        ff_err_f = open(ff_log, "wb")
         try:
             self._ffmpeg_process = subprocess.Popen(
                 ff_cmd,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stderr=ff_err_f,
             )
         except OSError as exc:
+            ff_err_f.close()
             self._error = f"Could not start ffmpeg segmenter: {exc}"
+            return False
+        finally:
+            ff_err_f.close()
+
+        time.sleep(0.2)
+        if self._ffmpeg_process.poll() is not None:
+            tail = _read_log_tail(ff_log)
+            self._error = (
+                f"X11 continuous capture exited immediately (ffmpeg: {tail})"
+                if tail
+                else "X11 continuous capture exited immediately."
+            )
+            self._ffmpeg_process = None
             return False
 
         self._feeder_stop.clear()
@@ -871,6 +899,9 @@ class ScreenClipSession(_BaseClipSession):
         if self._wf_process is not None and self._wf_process.poll() is not None:
             return False
         if self._ffmpeg_process is not None and self._ffmpeg_process.poll() is not None:
+            tail = _read_log_tail(getattr(self, "_ffmpeg_log_path", None))
+            if tail:
+                self._error = f"ffmpeg exited unexpectedly: {tail}"
             return False
         return True
 
@@ -1021,20 +1052,31 @@ class AudioClipSession(_BaseClipSession):
             "1",
             seg_pattern,
         ]
+        ff_log = self._temp_dir / "ffmpeg_stderr.log"
+        self._ffmpeg_log_path = ff_log
+        ff_err_f = open(ff_log, "wb")
         try:
             self._ffmpeg_process = subprocess.Popen(
                 cmd,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stderr=ff_err_f,
             )
         except OSError as exc:
+            ff_err_f.close()
             self._error = f"Could not start ffmpeg audio segmenter: {exc}"
             return False
+        finally:
+            ff_err_f.close()
 
         time.sleep(0.2)
         if self._ffmpeg_process.poll() is not None:
-            self._error = "Audio segmenter exited immediately."
+            tail = _read_log_tail(ff_log)
+            self._error = (
+                f"Audio segmenter exited immediately (ffmpeg: {tail})"
+                if tail
+                else "Audio segmenter exited immediately."
+            )
             self._ffmpeg_process = None
             return False
         return True
@@ -1043,6 +1085,9 @@ class AudioClipSession(_BaseClipSession):
         if self._active_recorder is not None:
             return True
         if self._ffmpeg_process is not None and self._ffmpeg_process.poll() is not None:
+            tail = _read_log_tail(getattr(self, "_ffmpeg_log_path", None))
+            if tail:
+                self._error = f"Audio segmenter exited unexpectedly: {tail}"
             return False
         return True
 
