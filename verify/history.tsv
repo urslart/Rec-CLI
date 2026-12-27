@@ -1,0 +1,16 @@
+ts	id	event	commit	hash	note	result
+2026-12-27T09:45:36Z	waived-main-py	waive	e13d146		CLI argument parsing and dispatch glue; covered by tests/test_cli.py	waived
+2026-12-27T09:45:36Z	waived-menu-py	waive	e13d146		Rich terminal UI layout and input loop; covered by tests/test_menu_helpers.py	waived
+2026-12-27T09:45:36Z	waived-settings-py	waive	e13d146		Rich settings prompt UI; validation logic lives in config.py	waived
+2026-12-27T09:46:31Z	clip-duration-bound	add	e13d146	de19d89242f6188a	10 <= clamp_clip_duration(v) <= 120 and 10 <= Config.from_dict({'clip_duration': v}).clip_duration <= 120	unchecked
+2026-12-27T09:46:32Z	ring-buffer-bound	add	e13d146	b580a41e30bc25d1	ClipBufferRing.cached_seconds <= max_duration and expired chunks are pruned on add_chunk	unchecked
+2026-12-27T09:46:32Z	promote-cleanup	add	e13d146	b580a41e30bc25d1	promote_to_recording requires running and not-yet-promoted, and stop_and_save cleans up temp_dir and stops	unchecked
+2026-12-27T09:47:25Z	clip-duration-bound	run	e13d146	de19d89242f6188a	exit 0, 0.2 s	holds
+2026-12-27T09:47:26Z	ring-buffer-bound	run	e13d146	b580a41e30bc25d1	exit 0, 0.2 s	holds
+2026-12-27T09:47:26Z	promote-cleanup	run	e13d146	b580a41e30bc25d1	exit 0, 0.2 s	holds
+2026-12-27T09:48:56Z	clip-duration-bound	run	e13d146	de19d89242f6188a	exit 0, 0.2 s	holds
+2026-12-27T09:48:56Z	ring-buffer-bound	run	e13d146	b580a41e30bc25d1	exit 0, 0.2 s	holds
+2026-12-27T09:48:57Z	promote-cleanup	run	e13d146	b580a41e30bc25d1	exit 0, 0.2 s	holds
+2026-12-27T09:51:02Z	clip-duration-bound	mutate	e13d146	de19d89242f6188a	killed 1, survived 0, invalid 0. 1 planted. Report in verify/mutation/clip-duration-bound.txt	killed 1 of 1
+2026-12-27T09:51:02Z	ring-buffer-bound	mutate	e13d146	b580a41e30bc25d1	killed 1, survived 0, invalid 0. 1 planted. Report in verify/mutation/ring-buffer-bound.txt	killed 1 of 1
+2026-12-27T09:51:03Z	promote-cleanup	mutate	e13d146	b580a41e30bc25d1	killed 1, survived 0, invalid 0. 1 planted. Report in verify/mutation/promote-cleanup.txt	killed 1 of 1

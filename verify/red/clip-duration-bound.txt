@@ -1,0 +1,7 @@
+# made by 100x verify mutate
+# command: python3 verify/check_clip.py
+# defect: clip.py:33 edit: Disable clip_duration bounds check
+# exit: 1
+# digest: 82c6265a1f478820
+FAIL  clip-duration-bound. a planted defect made the check fail at clip.py:33: edit: Disable clip_duration bounds check (exit 1)
+FAIL: clamp_clip_duration(0) -> 0
