@@ -169,6 +169,30 @@ class ClipSessionTests(unittest.TestCase):
             session = AudioClipSession(Config(output_folder=tmp), output_folder=tmp)
             self.assertIsNone(session.stop_and_save())
 
+    def test_failed_stop_and_save_preserves_chunks_and_temp_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Config(output_folder=tmp, clip_duration=120)
+
+            def factory(**kwargs):
+                return _FakeMediaRecorder(kwargs["output_path"], payload=b"mp4bytes")
+
+            session = ScreenClipSession(
+                cfg,
+                output_folder=tmp,
+                chunk_seconds=60.0,
+                recorder_factory=factory,
+            )
+            with patch.object(clip, "_concat_chunks_ffmpeg", return_value=None):
+                self.assertTrue(session.start())
+                temp_dir = session._temp_dir
+                self.assertTrue(session.promote_to_recording())
+                self.assertIsNone(session.stop_and_save())
+                self.assertIsNotNone(temp_dir)
+                self.assertTrue(temp_dir.exists())
+                self.assertTrue(any(temp_dir.glob("chunk_*.mp4")))
+                self.assertIn("preserved", session.error or "")
+                session.stop()
+
     def test_failed_start_cleans_temp_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
             def factory(**kwargs):

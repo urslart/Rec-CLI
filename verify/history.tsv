@@ -14,3 +14,9 @@ ts	id	event	commit	hash	note	result
 2026-12-27T09:51:02Z	clip-duration-bound	mutate	e13d146	de19d89242f6188a	killed 1, survived 0, invalid 0. 1 planted. Report in verify/mutation/clip-duration-bound.txt	killed 1 of 1
 2026-12-27T09:51:02Z	ring-buffer-bound	mutate	e13d146	b580a41e30bc25d1	killed 1, survived 0, invalid 0. 1 planted. Report in verify/mutation/ring-buffer-bound.txt	killed 1 of 1
 2026-12-27T09:51:03Z	promote-cleanup	mutate	e13d146	b580a41e30bc25d1	killed 1, survived 0, invalid 0. 1 planted. Report in verify/mutation/promote-cleanup.txt	killed 1 of 1
+2026-12-27T09:57:27Z	clip-duration-bound	run	7467a55	365fd10f4162f875	exit 0, 0.2 s	holds
+2026-12-27T09:57:27Z	ring-buffer-bound	run	7467a55	e4de70f13da1e580	exit 0, 0.2 s	holds
+2026-12-27T09:57:27Z	promote-cleanup	run	7467a55	e4de70f13da1e580	exit 0, 0.2 s	holds
+2026-12-27T09:57:27Z	clip-duration-bound	sync	7467a55	365fd10f4162f875	Preserved chunks on failed stop_and_save; no change to clamp_clip_duration	holds
+2026-12-27T09:57:27Z	ring-buffer-bound	sync	7467a55	e4de70f13da1e580	Preserved chunks on failed stop_and_save; ring pruning unchanged	holds
+2026-12-27T09:57:28Z	promote-cleanup	sync	7467a55	e4de70f13da1e580	Preserved chunks on failed stop_and_save; successful save still cleans up	holds

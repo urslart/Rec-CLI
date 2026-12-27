@@ -416,10 +416,15 @@ class _BaseClipSession:
             dest = Path(output_path)
 
         saved = self._save_concat(chunks, trim_start, dest)
-        if saved:
-            self._last_output_path = saved
+        if not saved:
+            self._error = (
+                f"Failed to save recording; raw chunks preserved in {self._temp_dir}"
+            )
+            console.print(f"[yellow]{self._error}[/yellow]")
+            return None
 
-        # Clean up temp chunk files and temp dir.
+        self._last_output_path = saved
+        # Clean up temp chunk files and temp dir only after a successful save.
         for chunk in chunks:
             try:
                 chunk.path.unlink()

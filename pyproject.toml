@@ -44,7 +44,7 @@ Repository = "https://github.com/urslart/RecCLI"
 reccli = "main:main"
 
 [tool.setuptools]
-py-modules = ["main", "menu", "recorder", "audio", "settings", "config", "utils"]
+py-modules = ["main", "menu", "clip", "recorder", "audio", "settings", "config", "utils"]
 
 [tool.ruff]
 line-length = 100
