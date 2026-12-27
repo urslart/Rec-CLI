@@ -1,0 +1,185 @@
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import clip
+from clip import AudioClipSession, ChunkRecord, ClipBufferRing, ScreenClipSession, clamp_clip_duration
+from config import Config
+
+
+class _FakeMediaRecorder:
+    def __init__(self, output_path: str, payload: bytes = b"fake-media", fail_start: bool = False):
+        self.output_path = output_path
+        self.payload = payload
+        self.fail_start = fail_start
+        self.started = False
+        self.stopped = False
+
+    def initialize(self) -> bool:
+        return True
+
+    def start(self) -> bool:
+        if self.fail_start:
+            return False
+        self.started = True
+        Path(self.output_path).write_bytes(self.payload)
+        return True
+
+    def stop(self):
+        self.stopped = True
+        if Path(self.output_path).exists():
+            return self.output_path
+        return None
+
+
+class ClampClipDurationTests(unittest.TestCase):
+    def test_valid_values_preserved(self):
+        self.assertEqual(clamp_clip_duration(10), 10)
+        self.assertEqual(clamp_clip_duration(30), 30)
+        self.assertEqual(clamp_clip_duration(120), 120)
+
+    def test_invalid_values_default_to_120(self):
+        for bad in (0, 9, 121, -5, "120", None, True):
+            self.assertEqual(clamp_clip_duration(bad), 120)
+
+
+class ClipBufferRingTests(unittest.TestCase):
+    def test_prunes_expired_chunks_beyond_120_seconds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ring = ClipBufferRing(max_duration=120)
+            files = []
+            for i in range(15):
+                p = Path(tmp) / f"chunk_{i}.mp4"
+                p.write_bytes(b"data")
+                files.append(p)
+                ring.add_chunk(ChunkRecord(path=p, duration=10.0, created_at=time.time()))
+
+            self.assertEqual(len(ring.chunks), 12)
+            self.assertEqual(ring.total_duration, 120.0)
+            self.assertEqual(ring.cached_seconds, 120.0)
+            for expired in files[:3]:
+                self.assertFalse(expired.exists())
+            for kept in files[3:]:
+                self.assertTrue(kept.exists())
+
+    def test_clean_control_under_limit_keeps_all_chunks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ring = ClipBufferRing(max_duration=120)
+            for i in range(4):
+                p = Path(tmp) / f"chunk_{i}.mp4"
+                p.write_bytes(b"data")
+                ring.add_chunk(ChunkRecord(path=p, duration=10.0, created_at=time.time()))
+
+            chunks, trim_start = ring.snapshot_for_save()
+            self.assertEqual(len(chunks), 4)
+            self.assertEqual(trim_start, 0.0)
+            self.assertEqual(ring.cached_seconds, 40.0)
+
+    def test_snapshot_trims_leading_excess_when_partial_chunk_exceeds_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ring = ClipBufferRing(max_duration=30)
+            for i, dur in enumerate((10.0, 10.0, 15.0)):
+                p = Path(tmp) / f"chunk_{i}.mp4"
+                p.write_bytes(b"data")
+                ring.add_chunk(ChunkRecord(path=p, duration=dur, created_at=time.time()))
+
+            chunks, trim_start = ring.snapshot_for_save()
+            self.assertEqual(len(chunks), 3)
+            self.assertAlmostEqual(trim_start, 5.0)
+
+
+class ClipSessionTests(unittest.TestCase):
+    def test_screen_clip_session_saves_clip_and_keeps_running(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Config(output_folder=tmp, clip_duration=120)
+            created = []
+
+            def factory(**kwargs):
+                rec = _FakeMediaRecorder(kwargs["output_path"], payload=b"mp4bytes")
+                created.append((rec, kwargs))
+                return rec
+
+            session = ScreenClipSession(
+                cfg,
+                output_folder=tmp,
+                record_system_audio=True,
+                record_mic=True,
+                chunk_seconds=60.0,
+                recorder_factory=factory,
+            )
+
+            def fake_concat(chunks, trim_start, out, **kwargs):
+                out.write_bytes(b"saved-mp4")
+                return str(out)
+
+            with patch.object(clip, "_concat_chunks_ffmpeg", side_effect=fake_concat):
+                self.assertTrue(session.start())
+                temp_dir = session._temp_dir
+                self.assertIsNotNone(temp_dir)
+                self.assertTrue(temp_dir.exists())
+
+                saved = session.save_clip()
+                self.assertIsNotNone(saved)
+                self.assertTrue(Path(saved).exists())
+                self.assertEqual(session.clips_saved, 1)
+                self.assertTrue(session.is_running)
+                self.assertTrue(created[0][1]["record_system_audio"])
+                self.assertTrue(created[0][1]["record_mic"])
+
+                session.stop()
+                self.assertFalse(session.is_running)
+                self.assertFalse(temp_dir.exists())
+
+    def test_audio_clip_session_saves_clip_and_cleans_up(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Config(output_folder=tmp, clip_duration=120)
+
+            def factory(**kwargs):
+                return _FakeMediaRecorder(kwargs["output_path"], payload=b"mp3bytes")
+
+            session = AudioClipSession(
+                cfg,
+                output_folder=tmp,
+                record_system=True,
+                record_mic=False,
+                chunk_seconds=60.0,
+                recorder_factory=factory,
+            )
+
+            def fake_concat(chunks, trim_start, out, **kwargs):
+                out.write_bytes(b"saved-mp3")
+                return str(out)
+
+            with patch.object(clip, "_concat_chunks_ffmpeg", side_effect=fake_concat):
+                self.assertTrue(session.start())
+                saved = session.save_clip()
+                self.assertIsNotNone(saved)
+                self.assertTrue(saved.endswith(".mp3"))
+                self.assertEqual(session.clips_saved, 1)
+                session.stop()
+                self.assertFalse(session.is_running)
+
+    def test_save_clip_when_inactive_returns_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = AudioClipSession(Config(output_folder=tmp), output_folder=tmp)
+            self.assertIsNone(session.save_clip())
+
+    def test_failed_start_cleans_temp_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def factory(**kwargs):
+                return _FakeMediaRecorder(kwargs["output_path"], fail_start=True)
+
+            session = ScreenClipSession(
+                Config(output_folder=tmp),
+                output_folder=tmp,
+                recorder_factory=factory,
+            )
+            self.assertFalse(session.start())
+            self.assertIsNone(session._temp_dir)
+            self.assertFalse(session.is_running)
+
+
+if __name__ == "__main__":
+    unittest.main()

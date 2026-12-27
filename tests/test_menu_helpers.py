@@ -89,5 +89,65 @@ class ShowSaveResultTests(unittest.TestCase):
             menu._show_save_result(None, missing, interactive=False)
 
 
+class ClipMenuTests(unittest.TestCase):
+    def test_screen_menu_lists_both_clip_options(self):
+        output = io.StringIO()
+        with patch.object(menu.Prompt, "ask", return_value="4") as ask:
+            with contextlib.redirect_stdout(output):
+                choice = menu.display_screen_menu(120)
+        self.assertEqual(choice, "4")
+        text = output.getvalue()
+        self.assertIn("Clip Buffer (120s): Screen + System Audio + Microphone", text)
+        self.assertIn("Clip Buffer (120s): Screen + System Audio", text)
+        self.assertEqual(ask.call_args[1]["choices"], ["1", "2", "3", "4", "5", "6"])
+
+    def test_audio_menu_lists_clip_options(self):
+        output = io.StringIO()
+        with patch.object(menu.Prompt, "ask", return_value="6") as ask:
+            with contextlib.redirect_stdout(output):
+                choice = menu.display_audio_menu(120)
+        self.assertEqual(choice, "6")
+        text = output.getvalue()
+        self.assertIn("Clip Buffer (120s): System Audio", text)
+        self.assertIn("Clip Buffer (120s): Microphone", text)
+        self.assertIn("Clip Buffer (120s): System + Microphone", text)
+        self.assertEqual(ask.call_args[1]["choices"], ["1", "2", "3", "4", "5", "6", "7"])
+
+    def test_live_clip_loop_saves_on_c_and_stops_on_s(self):
+        class _FakeSession:
+            clip_duration = 120
+            cached_seconds = 35
+            clips_saved = 0
+            last_clip_path = None
+            output_folder = "/tmp"
+            error = None
+            is_running = True
+
+            def save_clip(self):
+                self.clips_saved += 1
+                self.last_clip_path = "/tmp/clip_1.mp4"
+                return self.last_clip_path
+
+            def stop(self):
+                self.is_running = False
+
+        session = _FakeSession()
+        with patch.object(menu, "read_key", side_effect=["c", "s"]):
+            with patch.object(menu.Prompt, "ask", return_value="2"):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    menu._live_clip_loop(session, "Screen + System Audio", interactive=True)
+        self.assertEqual(session.clips_saved, 1)
+        self.assertFalse(session.is_running)
+
+    def test_show_clip_summary_non_interactive_raises_when_empty(self):
+        class _EmptySession:
+            clips_saved = 0
+            last_clip_path = None
+            output_folder = "/tmp"
+
+        with self.assertRaises(RuntimeError):
+            menu._show_clip_summary(_EmptySession(), interactive=False)
+
+
 if __name__ == "__main__":
     unittest.main()

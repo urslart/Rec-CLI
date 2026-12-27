@@ -69,7 +69,19 @@ def main() -> None:
         metavar="X,Y,W,H",
         help="Capture a screen region",
     )
+    parser.add_argument(
+        "--clip",
+        action="store_true",
+        help="Run in Medal-style rolling clip buffer mode (caches up to 2 minutes)",
+    )
+    parser.add_argument(
+        "--clip-duration",
+        type=int,
+        metavar="SECONDS",
+        help="Clip buffer window in seconds (10-120, implies --clip)",
+    )
     args = parser.parse_args()
+    use_clip = args.clip or args.clip_duration is not None
     direct = (
         args.no_menu
         or args.screen
@@ -77,6 +89,7 @@ def main() -> None:
         or args.microphone
         or args.duration is not None
         or args.region
+        or use_clip
     )
     if direct:
         if not (args.screen or args.audio or args.microphone):
@@ -87,6 +100,10 @@ def main() -> None:
             not math.isfinite(args.duration) or args.duration <= 0
         ):
             parser.error("--duration must be a positive number of seconds")
+        if args.clip_duration is not None and (
+            args.clip_duration < 10 or args.clip_duration > 120
+        ):
+            parser.error("--clip-duration must be between 10 and 120 seconds")
 
     # Import and run the menu or direct capture.
     try:
@@ -101,6 +118,8 @@ def main() -> None:
                 record_mic=args.microphone,
                 duration=args.duration,
                 region=args.region,
+                clip=use_clip,
+                clip_duration=args.clip_duration,
             )
         else:
             from menu import run

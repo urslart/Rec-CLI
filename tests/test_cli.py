@@ -40,6 +40,25 @@ class CliArgumentTests(unittest.TestCase):
         code, _ = self._run(["reccli", "--duration", "5"])
         self.assertEqual(code, 2)
 
+    def test_clip_duration_rejects_out_of_range(self):
+        code_low, _ = self._run(["reccli", "--screen", "--clip-duration", "9"])
+        self.assertEqual(code_low, 2)
+        code_high, _ = self._run(["reccli", "--screen", "--clip-duration", "121"])
+        self.assertEqual(code_high, 2)
+
+    def test_clip_flag_dispatches_to_run_cli_recording(self):
+        with patch.object(sys, "argv", ["reccli", "--screen", "--audio", "--clip", "--clip-duration", "90"]):
+            with patch("menu.run_cli_recording") as runner:
+                with patch("config.load_config", return_value=Config()):
+                    main.main()
+        runner.assert_called_once()
+        kwargs = runner.call_args[1]
+        self.assertTrue(kwargs["clip"])
+        self.assertEqual(kwargs["clip_duration"], 90)
+        self.assertTrue(kwargs["screen"])
+        self.assertTrue(kwargs["record_system"])
+        self.assertFalse(kwargs["record_mic"])
+
 
 class CliRecordingTests(unittest.TestCase):
     def test_missing_ffmpeg_raises(self):

@@ -50,10 +50,25 @@ class ConfigValidationTests(unittest.TestCase):
         self.assertEqual(Config.from_dict([]).fps, DEFAULT_FPS)
 
     def test_bad_values_use_defaults(self):
-        cfg = Config.from_dict({"fps": True, "quality": [], "countdown": True})
+        cfg = Config.from_dict(
+            {
+                "fps": True,
+                "quality": [],
+                "countdown": True,
+                "clip_duration": 999,
+            }
+        )
         self.assertEqual(cfg.fps, DEFAULT_FPS)
         self.assertEqual(cfg.quality, DEFAULT_QUALITY)
         self.assertEqual(cfg.countdown, 3)
+        self.assertEqual(cfg.clip_duration, 120)
+
+    def test_clip_duration_accepts_valid_range(self):
+        self.assertEqual(Config.from_dict({"clip_duration": 30}).clip_duration, 30)
+        self.assertEqual(Config.from_dict({"clip_duration": 10}).clip_duration, 10)
+        self.assertEqual(Config.from_dict({"clip_duration": 120}).clip_duration, 120)
+        self.assertEqual(Config.from_dict({"clip_duration": 9}).clip_duration, 120)
+        self.assertEqual(Config.from_dict({"clip_duration": True}).clip_duration, 120)
 
     def test_output_folder_is_expanded(self):
         with patch.dict(os.environ, {"HOME": "/tmp/reccli-home"}):
@@ -71,6 +86,7 @@ class ConfigPersistenceTests(unittest.TestCase):
                 output_folder=str(target),
                 countdown=5,
                 filename_format="{YYYY}-{MIN}",
+                clip_duration=60,
             )
             save_config(cfg)
             loaded = load_config()
@@ -79,6 +95,7 @@ class ConfigPersistenceTests(unittest.TestCase):
             self.assertEqual(loaded.output_folder, str(target))
             self.assertEqual(loaded.countdown, 5)
             self.assertEqual(loaded.filename_format, "{YYYY}-{MIN}")
+            self.assertEqual(loaded.clip_duration, 60)
 
     def test_save_is_atomic(self):
         with _ConfigSandbox() as sandbox:
