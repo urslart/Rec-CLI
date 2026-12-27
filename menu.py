@@ -63,8 +63,8 @@ def display_screen_menu(clip_seconds: int = 120) -> str:
         "  [white]1.[/white] Screen Only\n"
         "  [white]2.[/white] Screen + System Audio\n"
         "  [white]3.[/white] Screen + System Audio + Microphone\n"
-        f"  [white]4.[/white] Clip Buffer ({clip_seconds}s): Screen + System Audio + Microphone\n"
-        f"  [white]5.[/white] Clip Buffer ({clip_seconds}s): Screen + System Audio\n"
+        f"  [white]4.[/white] Retroactive Recording ({clip_seconds}s Pre-Buffer): Screen + System Audio + Microphone\n"
+        f"  [white]5.[/white] Retroactive Recording ({clip_seconds}s Pre-Buffer): Screen + System Audio\n"
         "  [white]6.[/white] Back\n"
     )
     console.print(Panel(menu_text, border_style="bright_blue"))
@@ -81,9 +81,9 @@ def display_audio_menu(clip_seconds: int = 120) -> str:
         "  [white]1.[/white] System Audio\n"
         "  [white]2.[/white] Microphone\n"
         "  [white]3.[/white] System + Microphone\n"
-        f"  [white]4.[/white] Clip Buffer ({clip_seconds}s): System Audio\n"
-        f"  [white]5.[/white] Clip Buffer ({clip_seconds}s): Microphone\n"
-        f"  [white]6.[/white] Clip Buffer ({clip_seconds}s): System + Microphone\n"
+        f"  [white]4.[/white] Retroactive Recording ({clip_seconds}s Pre-Buffer): System Audio\n"
+        f"  [white]5.[/white] Retroactive Recording ({clip_seconds}s Pre-Buffer): Microphone\n"
+        f"  [white]6.[/white] Retroactive Recording ({clip_seconds}s Pre-Buffer): System + Microphone\n"
         "  [white]7.[/white] Back\n"
     )
     console.print(Panel(menu_text, border_style="bright_blue"))
@@ -429,15 +429,15 @@ def _live_clip_loop(
     duration: Optional[float] = None,
     interactive: bool = True,
 ) -> None:
-    """Display live rolling clip buffer status and handle Save Clip (C / SIGUSR1) and Stop (S)."""
+    """Run retroactive pre-buffer (Phase 1) and carry-on continuous recording (Phase 2)."""
     clear_screen()
-    clip_requested = False
+    start_requested = False
     previous_usr1 = None
     usr1_available = hasattr(signal, "SIGUSR1")
     if usr1_available:
         def _on_usr1(_signum, _frame):
-            nonlocal clip_requested
-            clip_requested = True
+            nonlocal start_requested
+            start_requested = True
 
         try:
             previous_usr1 = signal.signal(signal.SIGUSR1, _on_usr1)
@@ -445,126 +445,125 @@ def _live_clip_loop(
             usr1_available = False
 
     started_at = time.monotonic()
-    last_notice = ""
 
-    def _trigger_save() -> None:
-        nonlocal last_notice
-        saved = session.save_clip()
-        if saved:
-            last_notice = f"[green]Saved clip: {saved}[/green]"
-        else:
-            last_notice = "[yellow]No clip data ready to save yet.[/yellow]"
+    def _finish_and_save() -> None:
+        clear_screen()
+        console.print("[cyan]Stopping and saving continuous recording...[/cyan]")
+        expected = str(
+            Path(session.output_folder)
+            / generate_filename(session.config.filename_format, session.extension)
+        )
+        final_path = session.stop_and_save()
+        _show_save_result(final_path, expected, interactive=interactive)
 
     try:
         while session.is_running:
-            elapsed = time.monotonic() - started_at
-            if duration is not None and elapsed >= duration:
-                _trigger_save()
-                break
+            elapsed_total = time.monotonic() - started_at
+            if duration is not None and elapsed_total >= duration:
+                _finish_and_save()
+                return
 
-            if clip_requested:
-                clip_requested = False
-                _trigger_save()
+            if start_requested:
+                start_requested = False
+                if not session.is_recording_forward:
+                    session.promote_to_recording()
 
-            cached = int(session.cached_seconds)
             max_sec = int(session.clip_duration)
-            status_lines = [
-                f"[bold red]●  Buffering Clip[/bold red] [dim]({label})[/dim]",
-                "",
-                "  [bold]Cached Window[/bold]",
-                f"  [white]{cached}s / {max_sec}s[/white]",
-                "",
-                "  [bold]Clips Saved[/bold]",
-                f"  [white]{session.clips_saved}[/white]",
-            ]
-            if session.last_clip_path:
-                status_lines += [
+            if session.is_recording_forward:
+                pre_sec = int(session.prebuffer_seconds)
+                fwd_sec = session.recording_elapsed_seconds
+                paused = session.is_paused
+                status_icon = (
+                    "[bold yellow]⏸  Paused[/bold yellow]"
+                    if paused
+                    else "[bold red]●  Recording (with pre-buffer)[/bold red]"
+                )
+                status_lines = [
+                    f"{status_icon} [dim]({label})[/dim]",
                     "",
-                    "  [bold]Last Clip[/bold]",
-                    f"  [dim]{session.last_clip_path}[/dim]",
+                    "  [bold]Pre-Buffered[/bold]",
+                    f"  [white]{pre_sec}s[/white]",
+                    "",
+                    "  [bold]Recording Elapsed[/bold]",
+                    f"  [white]{format_duration(fwd_sec)}[/white]",
+                    "",
+                    "  [bold]Total Length[/bold]",
+                    f"  [white]{format_duration(pre_sec + fwd_sec)}[/white]",
+                    "",
+                    "[dim]─────────────────────────────[/dim]",
+                    (
+                        "  [cyan]P[/cyan] = Pause    [cyan]S[/cyan] = Stop & Save"
+                        if interactive
+                        else "  Ctrl+C = Stop & Save"
+                    ),
                 ]
-            if last_notice:
-                status_lines += ["", f"  {last_notice}"]
-            status_lines += [
-                "",
-                "[dim]─────────────────────────────[/dim]",
-                (
-                    f"  [cyan]C[/cyan] = Save Clip (last {max_sec}s)    [cyan]S[/cyan] = Stop"
-                    if interactive
-                    else f"  SIGUSR1 = Save Clip (last {max_sec}s)    Ctrl+C = Stop"
-                ),
-            ]
+                border = "yellow" if paused else "red"
+            else:
+                cached = int(session.cached_seconds)
+                status_lines = [
+                    f"[bold cyan]●  Pre-Buffering[/bold cyan] [dim]({label})[/dim]",
+                    "",
+                    "  [bold]Cached Window[/bold]",
+                    f"  [white]{cached}s / {max_sec}s[/white]",
+                    "",
+                    "[dim]─────────────────────────────[/dim]",
+                    (
+                        f"  [cyan]R[/cyan] = Start Recording (keep last {max_sec}s & carry on)    [cyan]S[/cyan] = Cancel"
+                        if interactive
+                        else f"  SIGUSR1 = Start Recording (keep last {max_sec}s)    Ctrl+C = Cancel"
+                    ),
+                ]
+                border = "cyan"
+
             clear_screen()
-            console.print(Panel("\n".join(status_lines), border_style="cyan"))
+            console.print(Panel("\n".join(status_lines), border_style=border))
 
             start_wait = time.time()
             while time.time() - start_wait < 0.5:
-                if clip_requested:
+                if start_requested:
                     break
                 key = read_key(0.05)
                 if not interactive:
                     continue
-                if key == "c":
-                    _trigger_save()
-                    break
-                if key == "s":
-                    clear_screen()
-                    console.print("[cyan]Stopping clip buffer...[/cyan]")
-                    session.stop()
-                    _show_clip_summary(session, interactive=True)
-                    return
+                if not session.is_recording_forward:
+                    if key == "r":
+                        session.promote_to_recording()
+                        break
+                    if key == "s":
+                        clear_screen()
+                        console.print("[cyan]Pre-buffer cancelled.[/cyan]")
+                        session.stop()
+                        return
+                else:
+                    if key == "p":
+                        session.pause()
+                        break
+                    if key == "s":
+                        _finish_and_save()
+                        return
 
         clear_screen()
         if session.error:
-            console.print(f"[red]Clip buffer stopped unexpectedly: {session.error}[/red]")
-        session.stop()
-        _show_clip_summary(session, interactive=interactive)
+            console.print(f"[red]Pre-buffer stopped unexpectedly: {session.error}[/red]")
+        if session.is_recording_forward:
+            _finish_and_save()
+        else:
+            session.stop()
+            if not interactive:
+                raise RuntimeError("Pre-buffer stopped before recording started.")
     except KeyboardInterrupt:
-        clear_screen()
-        console.print("[cyan]Stopping clip buffer...[/cyan]")
-        session.stop()
-        _show_clip_summary(session, interactive=interactive)
+        if session.is_recording_forward or not interactive:
+            _finish_and_save()
+        else:
+            clear_screen()
+            console.print("[cyan]Pre-buffer cancelled.[/cyan]")
+            session.stop()
     finally:
         if usr1_available and previous_usr1 is not None:
             try:
                 signal.signal(signal.SIGUSR1, previous_usr1)
             except (OSError, ValueError):
                 pass
-
-
-def _show_clip_summary(session, *, interactive: bool = True) -> None:
-    """Display summary after a rolling clip buffer session stops."""
-    if not interactive:
-        if session.clips_saved > 0 and session.last_clip_path:
-            console.print(
-                f"[green]Clip buffer stopped ({session.clips_saved} clip(s) saved). "
-                f"Last clip:[/green] {session.last_clip_path}"
-            )
-            return
-        raise RuntimeError("Clip buffer stopped with no clips saved.")
-
-    summary_lines = [
-        "[bold cyan]Clip Buffer Stopped[/bold cyan]",
-        "",
-        "  [bold]Clips Saved[/bold]",
-        f"  [white]{session.clips_saved}[/white]",
-    ]
-    if session.last_clip_path:
-        summary_lines += [
-            "",
-            "  [bold]Last Clip[/bold]",
-            f"  [white]{session.last_clip_path}[/white]",
-        ]
-    summary_lines += [
-        "",
-        "  [white]1.[/white] Open Output Folder",
-        "  [white]2.[/white] Return to Main Menu",
-    ]
-    console.print(Panel("\n".join(summary_lines), border_style="cyan"))
-    action = Prompt.ask("Select an option", choices=["1", "2"], default="2")
-    if action == "1":
-        target = session.last_clip_path or session.output_folder
-        open_folder(target)
 
 
 def _show_save_result(

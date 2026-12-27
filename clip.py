@@ -207,29 +207,61 @@ class _BaseClipSession:
         self._stop_event = threading.Event()
         self._worker: Optional[threading.Thread] = None
         self._is_running: bool = False
+        self._is_recording_forward: bool = False
+        self._prebuffer_seconds_locked: float = 0.0
+        self._trim_start_locked: float = 0.0
+        self._recording_started_at: float = 0.0
         self._error: Optional[str] = None
-        self._clips_saved: int = 0
-        self._last_clip_path: Optional[str] = None
+        self._last_output_path: Optional[str] = None
 
     @property
     def is_running(self) -> bool:
         return self._is_running
 
     @property
+    def is_recording_forward(self) -> bool:
+        return self._is_recording_forward
+
+    @property
+    def is_paused(self) -> bool:
+        with self._lock:
+            if self._is_recording_forward and self._active_recorder is not None:
+                return bool(getattr(self._active_recorder, "is_paused", False))
+            return False
+
+    @property
     def error(self) -> Optional[str]:
         return self._error
 
     @property
-    def clips_saved(self) -> int:
-        return self._clips_saved
+    def last_output_path(self) -> Optional[str]:
+        return self._last_output_path
 
     @property
-    def last_clip_path(self) -> Optional[str]:
-        return self._last_clip_path
+    def prebuffer_seconds(self) -> float:
+        with self._lock:
+            if self._is_recording_forward:
+                return self._prebuffer_seconds_locked
+            return self.cached_seconds
+
+    @property
+    def recording_elapsed_seconds(self) -> float:
+        with self._lock:
+            if not self._is_recording_forward:
+                return 0.0
+            if self._active_recorder is not None and hasattr(
+                self._active_recorder, "elapsed_time"
+            ):
+                return max(0.0, float(self._active_recorder.elapsed_time) - (
+                    self._recording_started_at - self._active_started_at
+                ))
+            return max(0.0, time.monotonic() - self._recording_started_at)
 
     @property
     def cached_seconds(self) -> float:
         with self._lock:
+            if self._is_recording_forward:
+                return self._prebuffer_seconds_locked
             active_elapsed = 0.0
             if self._is_running and self._active_recorder is not None:
                 active_elapsed = max(0.0, time.monotonic() - self._active_started_at)
@@ -283,16 +315,19 @@ class _BaseClipSession:
 
     def _rotation_loop(self) -> None:
         while not self._stop_event.wait(timeout=self.chunk_seconds):
-            if self._stop_event.is_set():
+            if self._stop_event.is_set() or self._is_recording_forward:
                 break
             self._rotate_active_chunk(start_next=True)
 
     def start(self) -> bool:
-        """Start background rolling capture."""
+        """Start background rolling pre-buffer capture."""
         with self._lock:
             if self._is_running:
                 return False
             self._error = None
+            self._is_recording_forward = False
+            self._prebuffer_seconds_locked = 0.0
+            self._trim_start_locked = 0.0
             self._stop_event.clear()
             self._temp_dir = Path(tempfile.mkdtemp(prefix="reccli_clip_"))
             if not self._start_next_chunk():
@@ -305,33 +340,97 @@ class _BaseClipSession:
             self._worker.start()
             return True
 
-    def save_clip(self, output_path: Optional[str] = None) -> Optional[str]:
-        """Flush active chunk and save up to ``clip_duration`` seconds without stopping."""
+    def promote_to_recording(self) -> bool:
+        """Transition seamlessly from rolling pre-buffer into continuous recording without a cut."""
+        with self._lock:
+            if not self._is_running or self._is_recording_forward:
+                return False
+            now = time.monotonic()
+            active_pre_elapsed = (
+                max(0.0, now - self._active_started_at)
+                if self._active_recorder is not None
+                else 0.0
+            )
+            total_pre = self.ring.total_duration + active_pre_elapsed
+            self._trim_start_locked = max(0.0, total_pre - float(self.clip_duration))
+            self._prebuffer_seconds_locked = min(float(self.clip_duration), total_pre)
+            self._recording_started_at = now
+            self._is_recording_forward = True
+            return True
+
+    def pause(self) -> None:
+        """Pause or resume the active recording after promotion."""
+        with self._lock:
+            if self._is_recording_forward and self._active_recorder is not None:
+                pause_fn = getattr(self._active_recorder, "pause", None)
+                if pause_fn is not None:
+                    pause_fn()
+
+    def stop_and_save(self, output_path: Optional[str] = None) -> Optional[str]:
+        """Stop recording and save one continuous file: [up to 2m pre-buffer] + [forward recording]."""
+        self._stop_event.set()
+        if self._worker is not None and self._worker is not threading.current_thread():
+            self._worker.join(timeout=10)
+        self._worker = None
+
         with self._lock:
             if not self._is_running and not self.ring.chunks:
                 return None
-            if self._is_running:
-                self._rotate_active_chunk(start_next=True)
-            chunks, trim_start = self.ring.snapshot_for_save()
-            if not chunks:
-                return None
+
+            # Stop the active continuous recorder without pruning the ring.
+            rec = self._active_recorder
+            started_at = self._active_started_at
+            self._active_recorder = None
+            chunks = list(self.ring.chunks)
+            if rec is not None:
+                elapsed = max(0.0, time.monotonic() - started_at)
+                finalized = rec.stop()
+                if finalized and Path(finalized).exists() and Path(finalized).stat().st_size > 0:
+                    chunks.append(
+                        ChunkRecord(
+                            path=Path(finalized),
+                            duration=max(0.5, elapsed),
+                            created_at=time.time(),
+                        )
+                    )
+
+            trim_start = (
+                self._trim_start_locked
+                if self._is_recording_forward
+                else max(0.0, sum(c.duration for c in chunks) - float(self.clip_duration))
+            )
+
+            self._is_running = False
+            self._is_recording_forward = False
+
+        if not chunks:
+            self.ring.clear()
+            self._cleanup_temp_dir()
+            return None
 
         if output_path is None:
             folder = ensure_output_folder(self.output_folder)
-            filename = f"clip_{generate_filename(self.config.filename_format, self.extension)}"
+            filename = generate_filename(self.config.filename_format, self.extension)
             dest = unique_output_path(folder, filename)
         else:
             dest = Path(output_path)
 
         saved = self._save_concat(chunks, trim_start, dest)
         if saved:
-            with self._lock:
-                self._clips_saved += 1
-                self._last_clip_path = saved
+            self._last_output_path = saved
+
+        # Clean up temp chunk files and temp dir.
+        for chunk in chunks:
+            try:
+                chunk.path.unlink()
+            except OSError:
+                pass
+        self.ring.clear()
+        self._cleanup_temp_dir()
         return saved
 
     def stop(self) -> None:
-        """Stop rolling capture and remove all temporary buffer files."""
+        """Cancel rolling pre-buffer capture and remove all temporary buffer files."""
         self._stop_event.set()
         if self._worker is not None and self._worker is not threading.current_thread():
             self._worker.join(timeout=10)
@@ -339,6 +438,7 @@ class _BaseClipSession:
         with self._lock:
             self._rotate_active_chunk(start_next=False)
             self._is_running = False
+            self._is_recording_forward = False
             self.ring.clear()
             self._cleanup_temp_dir()
 

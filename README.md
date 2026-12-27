@@ -144,8 +144,8 @@ Choose from:
 - Screen only (no audio)
 - Screen + System Audio
 - Screen + System Audio + Microphone
-- Clip Buffer (up to 2 min): Screen + System Audio + Microphone
-- Clip Buffer (up to 2 min): Screen + System Audio
+- Retroactive Recording (up to 2 min Pre-Buffer): Screen + System Audio + Microphone
+- Retroactive Recording (up to 2 min Pre-Buffer): Screen + System Audio
 
 ### Audio Recording
 
@@ -153,19 +153,20 @@ Choose from:
 - System Audio only
 - Microphone only
 - System Audio + Microphone
-- Clip Buffer (up to 2 min): System Audio
-- Clip Buffer (up to 2 min): Microphone
-- Clip Buffer (up to 2 min): System + Microphone
+- Retroactive Recording (up to 2 min Pre-Buffer): System Audio
+- Retroactive Recording (up to 2 min Pre-Buffer): Microphone
+- Retroactive Recording (up to 2 min Pre-Buffer): System + Microphone
 
 All audio recordings are saved as MP3.
 
-### Replay Clip Buffer (Up to 2 Minutes)
+### Retroactive Recording (Up to 2-Minute Pre-Buffer)
 
-Clip Buffer runs in the background while RecCLI is open, caching rolling 10-second chunks and automatically discarding anything older than your configured window (default `120` seconds / 2 minutes, configurable from `10` to `120` seconds in **Settings -> Clip Buffer** or `--clip-duration`).
+Retroactive Recording runs lightly in the background while RecCLI is open, caching rolling 10-second chunks and automatically discarding anything older than your configured pre-buffer window (default `120` seconds / 2 minutes, configurable from `10` to `120` seconds in **Settings -> Clip Buffer** or `--clip-duration`).
 
-- Press **C** in the terminal (or send `SIGUSR1`, e.g. `pkill -USR1 -f reccli` from a compositor keybind) to save the last cached window as `clip_<name>.mp4` or `clip_<name>.mp3` without stopping the background buffer.
-- Press **S** (or `Ctrl+C`) to stop buffering and clean up temporary chunks.
-- **Limits:** RecCLI must stay running in a terminal while buffering, and the cached window is capped at 120 seconds (2 minutes).
+- Press **R** in the terminal (or send `SIGUSR1`, e.g. `pkill -USR1 -f reccli` from a compositor keybind) to **start recording** seamlessly from up to 2 minutes *before* that moment — without a cut.
+- Once started, it continues recording normally (`P` = Pause/Resume, `S` = Stop & Save) until you stop it, saving one continuous MP4 or MP3 containing `[up to 2m pre-buffer] + [everything recorded until you stopped]`.
+- Press **S** before starting (or `Ctrl+C` while pre-buffering) to cancel without saving.
+- **Limits:** RecCLI must stay running in a terminal while pre-buffering, and the pre-buffer window is capped at 120 seconds (2 minutes).
 
 ### During Recording
 

@@ -91,7 +91,7 @@ class ClipBufferRingTests(unittest.TestCase):
 
 
 class ClipSessionTests(unittest.TestCase):
-    def test_screen_clip_session_saves_clip_and_keeps_running(self):
+    def test_screen_session_promotes_to_continuous_recording_and_saves(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Config(output_folder=tmp, clip_duration=120)
             created = []
@@ -111,7 +111,7 @@ class ClipSessionTests(unittest.TestCase):
             )
 
             def fake_concat(chunks, trim_start, out, **kwargs):
-                out.write_bytes(b"saved-mp4")
+                out.write_bytes(b"saved-continuous-mp4")
                 return str(out)
 
             with patch.object(clip, "_concat_chunks_ffmpeg", side_effect=fake_concat):
@@ -119,20 +119,24 @@ class ClipSessionTests(unittest.TestCase):
                 temp_dir = session._temp_dir
                 self.assertIsNotNone(temp_dir)
                 self.assertTrue(temp_dir.exists())
+                self.assertFalse(session.is_recording_forward)
 
-                saved = session.save_clip()
+                # Promote seamlessly without cutting the active recorder.
+                self.assertTrue(session.promote_to_recording())
+                self.assertTrue(session.is_recording_forward)
+                self.assertEqual(len(created), 1)
+                self.assertFalse(created[0][0].stopped)
+
+                saved = session.stop_and_save()
                 self.assertIsNotNone(saved)
                 self.assertTrue(Path(saved).exists())
-                self.assertEqual(session.clips_saved, 1)
-                self.assertTrue(session.is_running)
+                self.assertFalse(session.is_running)
+                self.assertFalse(session.is_recording_forward)
+                self.assertFalse(temp_dir.exists())
                 self.assertTrue(created[0][1]["record_system_audio"])
                 self.assertTrue(created[0][1]["record_mic"])
 
-                session.stop()
-                self.assertFalse(session.is_running)
-                self.assertFalse(temp_dir.exists())
-
-    def test_audio_clip_session_saves_clip_and_cleans_up(self):
+    def test_audio_session_promotes_and_saves_mp3(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Config(output_folder=tmp, clip_duration=120)
 
@@ -154,17 +158,16 @@ class ClipSessionTests(unittest.TestCase):
 
             with patch.object(clip, "_concat_chunks_ffmpeg", side_effect=fake_concat):
                 self.assertTrue(session.start())
-                saved = session.save_clip()
+                self.assertTrue(session.promote_to_recording())
+                saved = session.stop_and_save()
                 self.assertIsNotNone(saved)
                 self.assertTrue(saved.endswith(".mp3"))
-                self.assertEqual(session.clips_saved, 1)
-                session.stop()
                 self.assertFalse(session.is_running)
 
-    def test_save_clip_when_inactive_returns_none(self):
+    def test_stop_and_save_when_inactive_returns_none(self):
         with tempfile.TemporaryDirectory() as tmp:
             session = AudioClipSession(Config(output_folder=tmp), output_folder=tmp)
-            self.assertIsNone(session.save_clip())
+            self.assertIsNone(session.stop_and_save())
 
     def test_failed_start_cleans_temp_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
