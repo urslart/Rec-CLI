@@ -651,17 +651,22 @@ class ScreenClipSession(_BaseClipSession):
                 return False
             wf_cmd = [
                 "wf-recorder",
+                "-y",
                 "-D",
                 "-r",
                 str(fps),
                 "-c",
                 "libx264",
                 "-p",
-                f"preset={preset}",
-                "-p",
                 f"crf={crf}",
                 "-p",
-                f"g={gop}",
+                "preset=ultrafast",
+                "-p",
+                "tune=zerolatency",
+                "-p",
+                "threads=1",
+                "-p",
+                "filter_threads=1",
                 "-m",
                 "matroska",
                 "-f",
@@ -675,7 +680,7 @@ class ScreenClipSession(_BaseClipSession):
                     wf_cmd,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
                 )
             except OSError as exc:
                 self._error = f"Could not start wf-recorder: {exc}"
@@ -717,9 +722,23 @@ class ScreenClipSession(_BaseClipSession):
                 self._wf_process = None
                 return False
 
-            time.sleep(0.25)
-            if self._wf_process.poll() is not None or self._ffmpeg_process.poll() is not None:
-                self._error = "Wayland continuous capture exited immediately."
+            time.sleep(0.35)
+            wf_dead = self._wf_process.poll() is not None
+            ff_dead = self._ffmpeg_process.poll() is not None
+            if wf_dead or ff_dead:
+                details = []
+                if wf_dead and self._wf_process.stderr is not None:
+                    wf_err = self._wf_process.stderr.read().decode(errors="replace").strip()
+                    if wf_err:
+                        details.append(f"wf-recorder: {wf_err[-300:]}")
+                if ff_dead and self._ffmpeg_process.stderr is not None:
+                    ff_err = self._ffmpeg_process.stderr.read().decode(errors="replace").strip()
+                    if ff_err:
+                        details.append(f"ffmpeg: {ff_err[-300:]}")
+                self._error = (
+                    "Wayland continuous capture exited immediately"
+                    + (f" ({'; '.join(details)})" if details else ".")
+                )
                 _stop_process_gracefully(self._wf_process)
                 _stop_process_gracefully(self._ffmpeg_process)
                 self._wf_process = None
