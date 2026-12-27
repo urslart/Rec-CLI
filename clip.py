@@ -582,7 +582,7 @@ class ScreenClipSession(_BaseClipSession):
             audio_sources.append(mic)
 
         for src in audio_sources:
-            input_args += ["-thread_queue_size", "1024", "-f", "pulse", "-i", src]
+            input_args += ["-f", "pulse", "-i", src]
 
         map_args: list[str] = []
         if len(audio_sources) == 2:
@@ -695,8 +695,6 @@ class ScreenClipSession(_BaseClipSession):
             ff_cmd = [
                 "ffmpeg",
                 "-y",
-                "-thread_queue_size",
-                "1024",
                 "-f",
                 "matroska",
                 "-i",
@@ -787,8 +785,6 @@ class ScreenClipSession(_BaseClipSession):
         ff_cmd = [
             "ffmpeg",
             "-y",
-            "-thread_queue_size",
-            "1024",
             "-f",
             "rawvideo",
             "-pixel_format",
@@ -998,7 +994,7 @@ class AudioClipSession(_BaseClipSession):
 
         cmd = ["ffmpeg", "-y"]
         for src in sources:
-            cmd += ["-thread_queue_size", "1024", "-f", "pulse", "-i", src]
+            cmd += ["-f", "pulse", "-i", src]
         if len(sources) == 2:
             cmd += [
                 "-filter_complex",

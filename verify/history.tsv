@@ -26,3 +26,9 @@ ts	id	event	commit	hash	note	result
 2026-12-27T11:15:32Z	clip-duration-bound	sync	167d910	fe5a45b416804c57	Continuous ffmpeg segmenter refactor; clamp_clip_duration unchanged	holds
 2026-12-27T11:15:32Z	ring-buffer-bound	sync	167d910	1380bf545ef1490b	Continuous ffmpeg segmenter refactor; ring pruning supports prune=False	holds
 2026-12-27T11:15:32Z	promote-cleanup	sync	167d910	1380bf545ef1490b	Continuous ffmpeg segmenter refactor; promote + stop_and_save verified	holds
+2026-12-27T11:30:17Z	clip-duration-bound	run	e07b76c	29f68170a5fcaee4	exit 0, 0.1 s	holds
+2026-12-27T11:30:17Z	ring-buffer-bound	run	e07b76c	fda2b4dbe6801123	exit 0, 0.1 s	holds
+2026-12-27T11:30:17Z	promote-cleanup	run	e07b76c	fda2b4dbe6801123	exit 0, 0.1 s	holds
+2026-12-27T11:30:18Z	clip-duration-bound	sync	e07b76c	29f68170a5fcaee4	Removed FFmpeg 9.1 incompatible -thread_queue_size input flag	holds
+2026-12-27T11:30:18Z	ring-buffer-bound	sync	e07b76c	fda2b4dbe6801123	Removed FFmpeg 9.1 incompatible -thread_queue_size input flag	holds
+2026-12-27T11:30:18Z	promote-cleanup	sync	e07b76c	fda2b4dbe6801123	Removed FFmpeg 9.1 incompatible -thread_queue_size input flag	holds
