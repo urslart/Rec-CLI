@@ -50,3 +50,9 @@ ts	id	event	commit	hash	note	result
 2026-12-27T12:05:55Z	clip-duration-bound	sync	b9d640a	c88923fb88c4e706	Unthrottled wf-recorder threads=0 and X11 ultrafast preset for full FPS	holds
 2026-12-27T12:05:55Z	ring-buffer-bound	sync	b9d640a	ab72b1d831395bad	Unthrottled wf-recorder threads=0 and X11 ultrafast preset for full FPS	holds
 2026-12-27T12:05:56Z	promote-cleanup	sync	b9d640a	ab72b1d831395bad	Unthrottled wf-recorder threads=0 and X11 ultrafast preset for full FPS	holds
+2026-12-27T12:07:10Z	clip-duration-bound	run	ad16b9d	063b7a1385db07f0	exit 0, 0.1 s	holds
+2026-12-27T12:07:11Z	ring-buffer-bound	run	ad16b9d	e603a477e4c2010a	exit 0, 0.1 s	holds
+2026-12-27T12:07:11Z	promote-cleanup	run	ad16b9d	e603a477e4c2010a	exit 0, 0.1 s	holds
+2026-12-27T12:07:11Z	clip-duration-bound	sync	ad16b9d	063b7a1385db07f0	Added pulse fragment_size=4096, aresample=async=1, and alimiter to eliminate mic static	holds
+2026-12-27T12:07:11Z	ring-buffer-bound	sync	ad16b9d	e603a477e4c2010a	Added pulse fragment_size=4096, aresample=async=1, and alimiter to eliminate mic static	holds
+2026-12-27T12:07:11Z	promote-cleanup	sync	ad16b9d	e603a477e4c2010a	Added pulse fragment_size=4096, aresample=async=1, and alimiter to eliminate mic static	holds

@@ -593,15 +593,15 @@ class ScreenClipSession(_BaseClipSession):
             audio_sources.append(mic)
 
         for src in audio_sources:
-            input_args += ["-f", "pulse", "-i", src]
+            input_args += ["-f", "pulse", "-fragment_size", "4096", "-i", src]
 
         map_args: list[str] = []
         if len(audio_sources) == 2:
             map_args = [
                 "-filter_complex",
-                "[1:a]aformat=sample_rates=48000:channel_layouts=stereo[a0];"
-                "[2:a]aformat=sample_rates=48000:channel_layouts=stereo[a1];"
-                "[a0][a1]amix=inputs=2:duration=longest:normalize=0:dropout_transition=0[aout]",
+                "[1:a]aresample=async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo[a0];"
+                "[2:a]aresample=async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo[a1];"
+                "[a0][a1]amix=inputs=2:duration=longest:normalize=0:dropout_transition=0,alimiter=limit=0.95[aout]",
                 "-map",
                 "0:v",
                 "-map",
@@ -618,7 +618,7 @@ class ScreenClipSession(_BaseClipSession):
                 "-map",
                 "1:a",
                 "-af",
-                "aformat=sample_rates=48000:channel_layouts=stereo",
+                "aresample=async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo",
                 "-c:a",
                 "aac",
                 "-b:a",
@@ -1030,18 +1030,21 @@ class AudioClipSession(_BaseClipSession):
 
         cmd = ["ffmpeg", "-y"]
         for src in sources:
-            cmd += ["-f", "pulse", "-i", src]
+            cmd += ["-f", "pulse", "-fragment_size", "4096", "-i", src]
         if len(sources) == 2:
             cmd += [
                 "-filter_complex",
-                "[0:a]aformat=sample_rates=48000:channel_layouts=stereo[a0];"
-                "[1:a]aformat=sample_rates=48000:channel_layouts=stereo[a1];"
-                "[a0][a1]amix=inputs=2:duration=longest:normalize=0:dropout_transition=0[aout]",
+                "[0:a]aresample=async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo[a0];"
+                "[1:a]aresample=async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo[a1];"
+                "[a0][a1]amix=inputs=2:duration=longest:normalize=0:dropout_transition=0,alimiter=limit=0.95[aout]",
                 "-map",
                 "[aout]",
             ]
         else:
-            cmd += ["-af", "aformat=sample_rates=48000:channel_layouts=stereo"]
+            cmd += [
+                "-af",
+                "aresample=async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo",
+            ]
 
         seg_pattern = str(self._temp_dir / f"chunk_%05d.{self.segment_extension}")
         cmd += [
