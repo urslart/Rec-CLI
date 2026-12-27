@@ -569,6 +569,8 @@ class ScreenClipSession(_BaseClipSession):
 
         self._wf_process: Optional[subprocess.Popen] = None
         self._ffmpeg_process: Optional[subprocess.Popen] = None
+        self._audio_ffmpeg_process: Optional[subprocess.Popen] = None
+        self._audio_ffmpeg_log_path: Optional[Path] = None
         self._feeder_thread: Optional[threading.Thread] = None
         self._feeder_stop = threading.Event()
         self._capture_monitor: Optional[dict[str, int]] = None
@@ -599,8 +601,8 @@ class ScreenClipSession(_BaseClipSession):
         if len(audio_sources) == 2:
             map_args = [
                 "-filter_complex",
-                "[1:a]aresample=async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo[a0];"
-                "[2:a]aresample=async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo[a1];"
+                "[1:a]aresample=async=1,aformat=sample_rates=48000:channel_layouts=stereo[a0];"
+                "[2:a]aresample=async=1,aformat=sample_rates=48000:channel_layouts=stereo[a1];"
                 "[a0][a1]amix=inputs=2:duration=longest:normalize=0:dropout_transition=0,alimiter=limit=0.95[aout]",
                 "-map",
                 "0:v",
@@ -618,7 +620,7 @@ class ScreenClipSession(_BaseClipSession):
                 "-map",
                 "1:a",
                 "-af",
-                "aresample=async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo",
+                "aresample=async=1,aformat=sample_rates=48000:channel_layouts=stereo",
                 "-c:a",
                 "aac",
                 "-b:a",
@@ -703,6 +705,8 @@ class ScreenClipSession(_BaseClipSession):
                 self._error = f"Could not start wf-recorder: {exc}"
                 return False
 
+            # Decouple video segmenter from PipeWire audio so pulse I/O never
+            # backpressures wf-recorder's stdout pipe (keeps full 60 fps).
             ff_cmd = [
                 "ffmpeg",
                 "-y",
@@ -710,8 +714,8 @@ class ScreenClipSession(_BaseClipSession):
                 "matroska",
                 "-i",
                 "pipe:0",
-                *audio_inputs,
-                *map_args,
+                "-map",
+                "0:v",
                 "-c:v",
                 "copy",
                 "-f",
@@ -742,10 +746,65 @@ class ScreenClipSession(_BaseClipSession):
                 wf_err_f.close()
                 ff_err_f.close()
 
+            if audio_inputs:
+                a_seg_pattern = str(self._temp_dir / "achunk_%05d.mka")
+                a_log = self._temp_dir / "audio_ffmpeg_stderr.log"
+                self._audio_ffmpeg_log_path = a_log
+                a_cmd = ["ffmpeg", "-y", *audio_inputs]
+                if len(audio_inputs) >= 8:  # 2 pulse inputs (each has 4 tokens)
+                    a_cmd += [
+                        "-filter_complex",
+                        "[0:a]aresample=async=1,aformat=sample_rates=48000:channel_layouts=stereo[a0];"
+                        "[1:a]aresample=async=1,aformat=sample_rates=48000:channel_layouts=stereo[a1];"
+                        "[a0][a1]amix=inputs=2:duration=longest:normalize=0:dropout_transition=0,alimiter=limit=0.95[aout]",
+                        "-map",
+                        "[aout]",
+                    ]
+                else:
+                    a_cmd += [
+                        "-af",
+                        "aresample=async=1,aformat=sample_rates=48000:channel_layouts=stereo",
+                    ]
+                a_cmd += [
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "192k",
+                    "-f",
+                    "segment",
+                    "-segment_time",
+                    f"{self.chunk_seconds:.3f}",
+                    "-reset_timestamps",
+                    "1",
+                    a_seg_pattern,
+                ]
+                a_err_f = open(a_log, "wb")
+                try:
+                    self._audio_ffmpeg_process = subprocess.Popen(
+                        a_cmd,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=a_err_f,
+                    )
+                except OSError as exc:
+                    a_err_f.close()
+                    self._error = f"Could not start ffmpeg audio segmenter: {exc}"
+                    _stop_process_gracefully(self._wf_process)
+                    _stop_process_gracefully(self._ffmpeg_process)
+                    self._wf_process = None
+                    self._ffmpeg_process = None
+                    return False
+                finally:
+                    a_err_f.close()
+
             time.sleep(0.35)
             wf_dead = self._wf_process.poll() is not None
             ff_dead = self._ffmpeg_process.poll() is not None
-            if wf_dead or ff_dead:
+            af_dead = (
+                self._audio_ffmpeg_process is not None
+                and self._audio_ffmpeg_process.poll() is not None
+            )
+            if wf_dead or ff_dead or af_dead:
                 details = []
                 if wf_dead and wf_log.exists():
                     wf_err = wf_log.read_text(errors="replace").strip()
@@ -755,14 +814,20 @@ class ScreenClipSession(_BaseClipSession):
                     ff_err = ff_log.read_text(errors="replace").strip()
                     if ff_err:
                         details.append(f"ffmpeg: {ff_err[-300:]}")
+                if af_dead and self._audio_ffmpeg_log_path is not None:
+                    af_err = _read_log_tail(self._audio_ffmpeg_log_path)
+                    if af_err:
+                        details.append(f"audio: {af_err}")
                 self._error = (
                     "Wayland continuous capture exited immediately"
                     + (f" ({'; '.join(details)})" if details else ".")
                 )
                 _stop_process_gracefully(self._wf_process)
                 _stop_process_gracefully(self._ffmpeg_process)
+                _stop_process_gracefully(self._audio_ffmpeg_process)
                 self._wf_process = None
                 self._ffmpeg_process = None
+                self._audio_ffmpeg_process = None
                 return False
             return True
 
@@ -895,6 +960,19 @@ class ScreenClipSession(_BaseClipSession):
         except (OSError, ValueError):
             pass
 
+    def _scan_segments(self) -> None:
+        super()._scan_segments()
+        if self._temp_dir is None or self._is_recording_forward:
+            return
+        v_files = sorted(self._temp_dir.glob(f"chunk_*.{self.segment_extension}"))
+        a_files = sorted(self._temp_dir.glob("achunk_*.mka"))
+        if v_files and len(a_files) > len(v_files):
+            for extra in a_files[: len(a_files) - len(v_files)]:
+                try:
+                    extra.unlink()
+                except OSError:
+                    pass
+
     def _is_pipeline_alive(self) -> bool:
         if self._active_recorder is not None:
             return True
@@ -908,6 +986,14 @@ class ScreenClipSession(_BaseClipSession):
             if tail:
                 self._error = f"ffmpeg exited unexpectedly: {tail}"
             return False
+        if (
+            self._audio_ffmpeg_process is not None
+            and self._audio_ffmpeg_process.poll() is not None
+        ):
+            tail = _read_log_tail(getattr(self, "_audio_ffmpeg_log_path", None))
+            if tail:
+                self._error = f"audio ffmpeg exited unexpectedly: {tail}"
+            return False
         return True
 
     def _pause_pipeline(self, paused: bool) -> None:
@@ -917,7 +1003,7 @@ class ScreenClipSession(_BaseClipSession):
                 pause_fn()
             return
         sig = signal.SIGSTOP if paused else signal.SIGCONT
-        for proc in (self._wf_process, self._ffmpeg_process):
+        for proc in (self._wf_process, self._ffmpeg_process, self._audio_ffmpeg_process):
             if proc is not None and proc.poll() is None:
                 try:
                     os.kill(proc.pid, sig)
@@ -935,6 +1021,10 @@ class ScreenClipSession(_BaseClipSession):
         if self._feeder_thread is not None and self._feeder_thread is not threading.current_thread():
             self._feeder_thread.join(timeout=5)
         self._feeder_thread = None
+
+        if self._audio_ffmpeg_process is not None:
+            _stop_process_gracefully(self._audio_ffmpeg_process)
+            self._audio_ffmpeg_process = None
 
         if self._wf_process is not None:
             _stop_process_gracefully(self._wf_process)
@@ -959,14 +1049,93 @@ class ScreenClipSession(_BaseClipSession):
         return None
 
     def _save_concat(self, chunks: list[ChunkRecord], trim_start: float, out: Path) -> Optional[str]:
-        return _concat_chunks_ffmpeg(
-            chunks,
-            trim_start,
-            out,
-            is_video=True,
-            crf=get_quality_crf(self.config.quality),
-            preset=get_quality_preset(self.config.quality),
+        audio_chunks = (
+            sorted(self._temp_dir.glob("achunk_*.mka"))
+            if self._temp_dir is not None and self._temp_dir.exists()
+            else []
         )
+        audio_chunks = [p for p in audio_chunks if p.exists() and p.stat().st_size > 0]
+        if not audio_chunks:
+            return _concat_chunks_ffmpeg(
+                chunks,
+                trim_start,
+                out,
+                is_video=True,
+                crf=get_quality_crf(self.config.quality),
+                preset=get_quality_preset(self.config.quality),
+            )
+
+        out.parent.mkdir(parents=True, exist_ok=True)
+        v_concat = out.parent / f".{out.stem}_vconcat.txt"
+        a_concat = out.parent / f".{out.stem}_aconcat.txt"
+        try:
+            v_lines = [
+                f"file '{str(c.path).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'"
+                for c in chunks
+            ]
+            a_lines = [
+                f"file '{str(p).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'"
+                for p in audio_chunks
+            ]
+            v_concat.write_text("\n".join(v_lines) + "\n", encoding="utf-8")
+            a_concat.write_text("\n".join(a_lines) + "\n", encoding="utf-8")
+
+            cmd = [
+                "ffmpeg",
+                "-y",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                str(v_concat),
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                str(a_concat),
+            ]
+            if trim_start > 0.05:
+                cmd += [
+                    "-ss",
+                    f"{trim_start:.3f}",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    get_quality_preset(self.config.quality),
+                    "-crf",
+                    str(get_quality_crf(self.config.quality)),
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "192k",
+                ]
+            else:
+                cmd += ["-c", "copy"]
+            cmd += ["-map", "0:v:0", "-map", "1:a:0", "-shortest", "-movflags", "+faststart", str(out)]
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+            if result.returncode != 0 or not out.exists():
+                console.print(f"[red]FFmpeg error saving recording: {result.stderr[-400:]}[/red]")
+                return None
+            return str(out)
+        except (OSError, subprocess.SubprocessError) as exc:
+            console.print(f"[red]Could not save recording: {exc}[/red]")
+            return None
+        finally:
+            for f in (v_concat, a_concat):
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
+            for p in audio_chunks:
+                if out.exists():
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
 
 
 class AudioClipSession(_BaseClipSession):

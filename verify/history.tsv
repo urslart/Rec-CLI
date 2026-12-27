@@ -56,3 +56,9 @@ ts	id	event	commit	hash	note	result
 2026-12-27T12:07:11Z	clip-duration-bound	sync	ad16b9d	063b7a1385db07f0	Added pulse fragment_size=4096, aresample=async=1, and alimiter to eliminate mic static	holds
 2026-12-27T12:07:11Z	ring-buffer-bound	sync	ad16b9d	e603a477e4c2010a	Added pulse fragment_size=4096, aresample=async=1, and alimiter to eliminate mic static	holds
 2026-12-27T12:07:11Z	promote-cleanup	sync	ad16b9d	e603a477e4c2010a	Added pulse fragment_size=4096, aresample=async=1, and alimiter to eliminate mic static	holds
+2026-12-27T12:35:40Z	clip-duration-bound	run	7aa19e4	da7df191a1bd4c1b	exit 0, 0.2 s	holds
+2026-12-27T12:35:40Z	ring-buffer-bound	run	7aa19e4	288fd9409e6a0b3b	exit 0, 0.2 s	holds
+2026-12-27T12:35:40Z	promote-cleanup	run	7aa19e4	288fd9409e6a0b3b	exit 0, 0.2 s	holds
+2026-12-27T12:35:41Z	clip-duration-bound	sync	7aa19e4	da7df191a1bd4c1b	Decoupled Wayland video and audio segmenters for full 60fps without pipe backpressure	holds
+2026-12-27T12:35:41Z	ring-buffer-bound	sync	7aa19e4	288fd9409e6a0b3b	Decoupled Wayland video and audio segmenters for full 60fps without pipe backpressure	holds
+2026-12-27T12:35:41Z	promote-cleanup	sync	7aa19e4	288fd9409e6a0b3b	Decoupled Wayland video and audio segmenters for full 60fps without pipe backpressure	holds
