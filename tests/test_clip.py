@@ -300,6 +300,35 @@ class ClipSessionTests(unittest.TestCase):
             self.assertFalse(session._is_pipeline_alive())
             self.assertIn("compositor disconnected", session.error or "")
 
+    def test_wayland_command_does_not_throttle_to_single_thread(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = ScreenClipSession(Config(output_folder=tmp, fps=60), output_folder=tmp)
+            session._temp_dir = Path(tmp)
+            seen_cmds = []
+
+            class _FakeAliveProc:
+                stdout = None
+
+                def poll(self):
+                    return None
+
+            def fake_popen(cmd, **kwargs):
+                seen_cmds.append(cmd)
+                return _FakeAliveProc()
+
+            with patch.dict("os.environ", {"WAYLAND_DISPLAY": "wayland-1"}):
+                with patch.object(clip.shutil, "which", return_value="/usr/bin/wf-recorder"):
+                    with patch.object(clip, "_get_pipewire_monitor", return_value="sink.monitor"):
+                        with patch.object(clip.subprocess, "Popen", side_effect=fake_popen):
+                            self.assertTrue(session._start_pipeline())
+
+            wf_cmd = seen_cmds[0]
+            self.assertEqual(wf_cmd[0], "wf-recorder")
+            self.assertNotIn("threads=1", wf_cmd)
+            self.assertNotIn("filter_threads=1", wf_cmd)
+            self.assertIn("threads=0", wf_cmd)
+            self.assertIn("preset=ultrafast", wf_cmd)
+
     def test_failed_start_cleans_temp_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
             def factory(**kwargs):

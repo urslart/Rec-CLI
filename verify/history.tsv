@@ -44,3 +44,9 @@ ts	id	event	commit	hash	note	result
 2026-12-27T11:38:31Z	clip-duration-bound	sync	8e89895	2480d22acd135c82	Surfaced wf_stderr.log tail on runtime exit	holds
 2026-12-27T11:38:31Z	ring-buffer-bound	sync	8e89895	13ec685621abf1cc	Surfaced wf_stderr.log tail on runtime exit	holds
 2026-12-27T11:38:31Z	promote-cleanup	sync	8e89895	13ec685621abf1cc	Surfaced wf_stderr.log tail on runtime exit	holds
+2026-12-27T12:05:55Z	clip-duration-bound	run	b9d640a	c88923fb88c4e706	exit 0, 0.2 s	holds
+2026-12-27T12:05:55Z	ring-buffer-bound	run	b9d640a	ab72b1d831395bad	exit 0, 0.1 s	holds
+2026-12-27T12:05:55Z	promote-cleanup	run	b9d640a	ab72b1d831395bad	exit 0, 0.1 s	holds
+2026-12-27T12:05:55Z	clip-duration-bound	sync	b9d640a	c88923fb88c4e706	Unthrottled wf-recorder threads=0 and X11 ultrafast preset for full FPS	holds
+2026-12-27T12:05:55Z	ring-buffer-bound	sync	b9d640a	ab72b1d831395bad	Unthrottled wf-recorder threads=0 and X11 ultrafast preset for full FPS	holds
+2026-12-27T12:05:56Z	promote-cleanup	sync	b9d640a	ab72b1d831395bad	Unthrottled wf-recorder threads=0 and X11 ultrafast preset for full FPS	holds
