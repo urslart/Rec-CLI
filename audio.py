@@ -741,6 +741,7 @@ class AudioRecorder:
             cmd += ["-codec:a", "libmp3lame", "-q:a", "2"]
         cmd.append(self.output_path)
 
+        converted = False
         try:
             result = subprocess.run(
                 cmd, capture_output=True, text=True, timeout=120
@@ -750,13 +751,15 @@ class AudioRecorder:
                     f"[red]FFmpeg error converting audio: {result.stderr[-500:]}[/red]"
                 )
                 return None
+            converted = True
             return self.output_path
         except (OSError, subprocess.SubprocessError) as e:
             console.print(f"[red]Could not finalize audio: {e}[/red]")
             return None
         finally:
-            for temp in (system_wav, mic_wav):
-                try:
-                    temp.unlink()
-                except OSError:
-                    pass
+            if converted:
+                for temp in (system_wav, mic_wav):
+                    try:
+                        temp.unlink()
+                    except OSError:
+                        pass

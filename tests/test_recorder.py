@@ -637,5 +637,57 @@ class WaylandAudioSyncTests(unittest.TestCase):
             self.assertIn("concat=n=2:v=0:a=1", filter_graph)
 
 
+class AudioStartFailureTests(unittest.TestCase):
+    def test_wayland_start_aborts_when_requested_audio_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            recorder = ScreenRecorder(
+                Config(),
+                str(Path(tmp) / "out.mp4"),
+                record_system_audio=True,
+            )
+            recorder._wayland_capture = True
+            recorder._audio_recorder = SimpleNamespace(
+                start=lambda: False,
+                stop=lambda: None,
+                output_path=str(Path(tmp) / "audio.wav"),
+            )
+            with patch.object(
+                recorder, "_start_wayland_segment"
+            ) as start_segment:
+                self.assertFalse(recorder.start())
+            start_segment.assert_not_called()
+            self.assertFalse(recorder.is_recording)
+
+    def test_x11_start_aborts_when_requested_audio_fails(self):
+        class _FakeMssContext:
+            monitors = [{}, {"left": 0, "top": 0, "width": 1920, "height": 1080}]
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with tempfile.TemporaryDirectory() as tmp:
+            recorder = ScreenRecorder(
+                Config(),
+                str(Path(tmp) / "out.mp4"),
+                record_system_audio=True,
+            )
+            recorder._wayland_capture = False
+            recorder._audio_recorder = SimpleNamespace(
+                start=lambda: False,
+                stop=lambda: None,
+                output_path=str(Path(tmp) / "audio.wav"),
+            )
+            fake_mss = SimpleNamespace(mss=lambda: _FakeMssContext())
+            with patch("recorder.mss", fake_mss), patch(
+                "recorder.subprocess.Popen"
+            ) as popen:
+                self.assertFalse(recorder.start())
+            popen.assert_not_called()
+            self.assertFalse(recorder.is_recording)
+
+
 if __name__ == "__main__":
     unittest.main()

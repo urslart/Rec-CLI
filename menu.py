@@ -370,8 +370,16 @@ def _show_save_result(
     saved_path: Optional[str] = None
 
     if not interactive:
-        console.print(f"[green]Recording saved:[/green] {actual_path}")
-        return
+        if final_path and Path(final_path).exists():
+            saved_path = final_path
+        elif Path(expected_path).exists():
+            saved_path = expected_path
+        if saved_path:
+            console.print(f"[green]Recording saved:[/green] {saved_path}")
+            return
+        raise RuntimeError(
+            f"Recording failed: no output file was saved at {expected_path}"
+        )
 
     if final_path and Path(final_path).is_file():
         actual_path = _prompt_recording_name(Path(final_path))

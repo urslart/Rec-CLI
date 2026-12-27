@@ -83,6 +83,11 @@ class ShowSaveResultTests(unittest.TestCase):
             )
         self.assertIn("Recording saved:", output.getvalue())
 
+    def test_non_interactive_missing_output_raises(self):
+        missing = str(self.folder / "missing.mp4")
+        with self.assertRaises(RuntimeError):
+            menu._show_save_result(None, missing, interactive=False)
+
 
 if __name__ == "__main__":
     unittest.main()

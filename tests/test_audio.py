@@ -310,6 +310,28 @@ class FinalizeTests(unittest.TestCase):
             recorder = audio.AudioRecorder(output, record_system=True)
             self.assertIsNone(recorder._finalize())
 
+    def test_failed_conversion_preserves_original_wavs(self):
+        class _FailedResult:
+            returncode = 1
+            stderr = "conversion failed"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            output = str(Path(tmp) / "out.mp3")
+            recorder = audio.AudioRecorder(
+                output, record_system=True, record_mic=True
+            )
+            system_wav = Path(recorder._pw_wav_path)
+            mic_wav = Path(recorder._mic_wav_path)
+            system_wav.write_bytes(b"RIFFsystem")
+            mic_wav.write_bytes(b"RIFFmic")
+            with patch.object(
+                audio.subprocess, "run", return_value=_FailedResult
+            ):
+                result = recorder._finalize()
+            self.assertIsNone(result)
+            self.assertTrue(system_wav.exists())
+            self.assertTrue(mic_wav.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

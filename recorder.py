@@ -339,7 +339,8 @@ class ScreenRecorder:
             audio_configured = (
                 self._wayland_audio_enabled or self._audio_recorder is not None
             )
-            self._start_audio(wait_for_capture=True)
+            if not self._start_audio(wait_for_capture=True):
+                return False
             self._video_only_path = (
                 str(
                     Path(self.output_path).with_name(
@@ -403,7 +404,8 @@ class ScreenRecorder:
 
             # Start audio before choosing the video path so a failed audio
             # start cannot leave the final file with the *_video_only name.
-            self._start_audio()
+            if not self._start_audio():
+                return False
             self._video_only_path = (
                 str(
                     Path(self.output_path).with_name(
