@@ -675,14 +675,20 @@ class ScreenClipSession(_BaseClipSession):
             if self.region:
                 x, y, w, h = self.region
                 wf_cmd += ["-g", f"{x},{y} {w}x{h}"]
+            wf_log = self._temp_dir / "wf_stderr.log"
+            ff_log = self._temp_dir / "ffmpeg_stderr.log"
+            wf_err_f = open(wf_log, "wb")
+            ff_err_f = open(ff_log, "wb")
             try:
                 self._wf_process = subprocess.Popen(
                     wf_cmd,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                    stderr=wf_err_f,
                 )
             except OSError as exc:
+                wf_err_f.close()
+                ff_err_f.close()
                 self._error = f"Could not start wf-recorder: {exc}"
                 return False
 
@@ -712,27 +718,32 @@ class ScreenClipSession(_BaseClipSession):
                     ff_cmd,
                     stdin=self._wf_process.stdout,
                     stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
+                    stderr=ff_err_f,
                 )
                 if self._wf_process.stdout is not None:
                     self._wf_process.stdout.close()
             except OSError as exc:
+                wf_err_f.close()
+                ff_err_f.close()
                 self._error = f"Could not start ffmpeg segmenter: {exc}"
                 _stop_process_gracefully(self._wf_process)
                 self._wf_process = None
                 return False
+            finally:
+                wf_err_f.close()
+                ff_err_f.close()
 
             time.sleep(0.35)
             wf_dead = self._wf_process.poll() is not None
             ff_dead = self._ffmpeg_process.poll() is not None
             if wf_dead or ff_dead:
                 details = []
-                if wf_dead and self._wf_process.stderr is not None:
-                    wf_err = self._wf_process.stderr.read().decode(errors="replace").strip()
+                if wf_dead and wf_log.exists():
+                    wf_err = wf_log.read_text(errors="replace").strip()
                     if wf_err:
                         details.append(f"wf-recorder: {wf_err[-300:]}")
-                if ff_dead and self._ffmpeg_process.stderr is not None:
-                    ff_err = self._ffmpeg_process.stderr.read().decode(errors="replace").strip()
+                if ff_dead and ff_log.exists():
+                    ff_err = ff_log.read_text(errors="replace").strip()
                     if ff_err:
                         details.append(f"ffmpeg: {ff_err[-300:]}")
                 self._error = (
