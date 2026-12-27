@@ -688,6 +688,8 @@ class ScreenClipSession(_BaseClipSession):
                 wf_cmd += ["-g", f"{x},{y} {w}x{h}"]
             wf_log = self._temp_dir / "wf_stderr.log"
             ff_log = self._temp_dir / "ffmpeg_stderr.log"
+            self._wf_log_path = wf_log
+            self._ffmpeg_log_path = ff_log
             wf_err_f = open(wf_log, "wb")
             ff_err_f = open(ff_log, "wb")
             try:
@@ -897,6 +899,9 @@ class ScreenClipSession(_BaseClipSession):
         if self._active_recorder is not None:
             return True
         if self._wf_process is not None and self._wf_process.poll() is not None:
+            tail = _read_log_tail(getattr(self, "_wf_log_path", None))
+            if tail:
+                self._error = f"wf-recorder exited unexpectedly: {tail}"
             return False
         if self._ffmpeg_process is not None and self._ffmpeg_process.poll() is not None:
             tail = _read_log_tail(getattr(self, "_ffmpeg_log_path", None))

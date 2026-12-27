@@ -290,6 +290,16 @@ class ClipSessionTests(unittest.TestCase):
                     self.assertFalse(session.start())
             self.assertIn("Connection refused", session.error or "")
 
+    def test_wayland_runtime_exit_surfaces_wf_recorder_stderr(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = ScreenClipSession(Config(output_folder=tmp), output_folder=tmp)
+            wf_log = Path(tmp) / "wf_stderr.log"
+            wf_log.write_text("compositor disconnected")
+            session._wf_log_path = wf_log
+            session._wf_process = type("_DeadWf", (), {"poll": lambda self: 1})()
+            self.assertFalse(session._is_pipeline_alive())
+            self.assertIn("compositor disconnected", session.error or "")
+
     def test_failed_start_cleans_temp_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
             def factory(**kwargs):
