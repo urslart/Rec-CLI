@@ -20,3 +20,9 @@ ts	id	event	commit	hash	note	result
 2026-12-27T09:57:27Z	clip-duration-bound	sync	7467a55	365fd10f4162f875	Preserved chunks on failed stop_and_save; no change to clamp_clip_duration	holds
 2026-12-27T09:57:27Z	ring-buffer-bound	sync	7467a55	e4de70f13da1e580	Preserved chunks on failed stop_and_save; ring pruning unchanged	holds
 2026-12-27T09:57:28Z	promote-cleanup	sync	7467a55	e4de70f13da1e580	Preserved chunks on failed stop_and_save; successful save still cleans up	holds
+2026-12-27T11:15:31Z	clip-duration-bound	run	167d910	fe5a45b416804c57	exit 0, 0.1 s	holds
+2026-12-27T11:15:31Z	ring-buffer-bound	run	167d910	1380bf545ef1490b	exit 0, 0.2 s	holds
+2026-12-27T11:15:32Z	promote-cleanup	run	167d910	1380bf545ef1490b	exit 0, 0.1 s	holds
+2026-12-27T11:15:32Z	clip-duration-bound	sync	167d910	fe5a45b416804c57	Continuous ffmpeg segmenter refactor; clamp_clip_duration unchanged	holds
+2026-12-27T11:15:32Z	ring-buffer-bound	sync	167d910	1380bf545ef1490b	Continuous ffmpeg segmenter refactor; ring pruning supports prune=False	holds
+2026-12-27T11:15:32Z	promote-cleanup	sync	167d910	1380bf545ef1490b	Continuous ffmpeg segmenter refactor; promote + stop_and_save verified	holds

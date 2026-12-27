@@ -193,6 +193,78 @@ class ClipSessionTests(unittest.TestCase):
                 self.assertIn("preserved", session.error or "")
                 session.stop()
 
+    def test_continuous_mkv_segments_concat_without_gaps(self):
+        import shutil
+        import subprocess
+
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            self.skipTest("ffmpeg/ffprobe not installed")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            seg_pattern = str(p / "chunk_%05d.mkv")
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc=size=160x120:rate=15:duration=6",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:sample_rate=48000:duration=6",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                    "-g",
+                    "15",
+                    "-keyint_min",
+                    "15",
+                    "-sc_threshold",
+                    "0",
+                    "-c:a",
+                    "aac",
+                    "-f",
+                    "segment",
+                    "-segment_time",
+                    "2",
+                    "-reset_timestamps",
+                    "1",
+                    seg_pattern,
+                ],
+                check=True,
+                capture_output=True,
+            )
+            chunks = [
+                ChunkRecord(path=f, duration=2.0, created_at=time.time())
+                for f in sorted(p.glob("chunk_*.mkv"))
+            ]
+            self.assertGreaterEqual(len(chunks), 3)
+            out = p / "joined.mp4"
+            saved = clip._concat_chunks_ffmpeg(chunks, 0.0, out, is_video=True)
+            self.assertEqual(saved, str(out))
+            probe = subprocess.run(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=duration",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                    str(out),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            dur = float(probe.stdout.strip())
+            self.assertGreaterEqual(dur, 5.5)
+            self.assertLessEqual(dur, 6.5)
+
     def test_failed_start_cleans_temp_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
             def factory(**kwargs):

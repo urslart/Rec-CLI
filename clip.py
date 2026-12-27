@@ -1,8 +1,10 @@
-"""Rolling replay-clip buffer for RecCLI (Medal-style up to 2 minutes)."""
+"""Continuous zero-cut retroactive pre-buffer and recording for RecCLI (up to 2 minutes)."""
 
 from __future__ import annotations
 
+import os
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -13,15 +15,25 @@ from typing import Callable, Optional
 
 from rich.console import Console
 
-from audio import AudioRecorder
+from audio import _get_pipewire_monitor
 from config import (
     DEFAULT_CLIP_DURATION,
     MAX_CLIP_DURATION,
     MIN_CLIP_DURATION,
     Config,
 )
-from recorder import ScreenRecorder
-from utils import ensure_output_folder, generate_filename, unique_output_path
+from utils import (
+    ensure_output_folder,
+    generate_filename,
+    get_quality_crf,
+    get_quality_preset,
+    unique_output_path,
+)
+
+try:
+    import mss
+except ImportError:
+    mss = None
 
 console = Console()
 
@@ -35,9 +47,39 @@ def clamp_clip_duration(value: object) -> int:
     return value
 
 
+def _get_pipewire_mic() -> Optional[str]:
+    """Return the default non-monitor PulseAudio/PipeWire microphone source."""
+    if not shutil.which("pactl"):
+        return None
+    try:
+        default_src = subprocess.run(
+            ["pactl", "get-default-source"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=5,
+        ).stdout.strip()
+        if default_src and not default_src.endswith(".monitor"):
+            return default_src
+        sources = subprocess.run(
+            ["pactl", "list", "short", "sources"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=5,
+        ).stdout.splitlines()
+        for line in sources:
+            parts = line.split()
+            if len(parts) > 1 and not parts[1].endswith(".monitor"):
+                return parts[1]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 @dataclass
 class ChunkRecord:
-    """Metadata for one completed media chunk in the rolling buffer."""
+    """Metadata for one completed media segment in the rolling buffer."""
 
     path: Path
     duration: float
@@ -45,7 +87,7 @@ class ChunkRecord:
 
 
 class ClipBufferRing:
-    """Bounded rolling ring of completed media chunks up to ``max_duration`` seconds."""
+    """Bounded rolling ring of completed media segments up to ``max_duration`` seconds."""
 
     def __init__(self, max_duration: float = DEFAULT_CLIP_DURATION) -> None:
         if max_duration < MIN_CLIP_DURATION or max_duration > MAX_CLIP_DURATION:
@@ -71,13 +113,15 @@ class ClipBufferRing:
         """Duration available to save, capped at ``max_duration``."""
         return min(self.max_duration, self._total_duration)
 
-    def add_chunk(self, record: ChunkRecord) -> list[Path]:
-        """Append a completed chunk and prune expired chunks beyond ``max_duration``."""
+    def add_chunk(self, record: ChunkRecord, *, prune: bool = True) -> list[Path]:
+        """Append a completed chunk and optionally prune expired chunks beyond ``max_duration``."""
         if record.duration <= 0:
             return []
         self._chunks.append(record)
         self._total_duration += record.duration
         removed: list[Path] = []
+        if not prune:
+            return removed
         # Keep the oldest chunk if dropping it would leave fewer than max_duration seconds.
         while (
             len(self._chunks) > 1
@@ -119,7 +163,7 @@ def _concat_chunks_ffmpeg(
     crf: int = 18,
     preset: str = "fast",
 ) -> Optional[str]:
-    """Concatenate rolling chunks and trim leading excess via FFmpeg."""
+    """Concatenate continuous segments and trim leading excess via FFmpeg."""
     if not chunks:
         return None
 
@@ -165,12 +209,12 @@ def _concat_chunks_ffmpeg(
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
         if result.returncode != 0 or not output_path.exists():
             console.print(
-                f"[red]FFmpeg error saving clip: {result.stderr[-400:]}[/red]"
+                f"[red]FFmpeg error saving recording: {result.stderr[-400:]}[/red]"
             )
             return None
         return str(output_path)
     except (OSError, subprocess.SubprocessError) as exc:
-        console.print(f"[red]Could not save clip: {exc}[/red]")
+        console.print(f"[red]Could not save recording: {exc}[/red]")
         return None
     finally:
         try:
@@ -179,8 +223,25 @@ def _concat_chunks_ffmpeg(
             pass
 
 
+def _stop_process_gracefully(proc: Optional[subprocess.Popen], timeout: float = 8.0) -> None:
+    """Stop an ffmpeg/wf-recorder subprocess cleanly so it flushes the active segment."""
+    if proc is None:
+        return
+    if proc.poll() is None:
+        try:
+            proc.send_signal(signal.SIGINT)
+            proc.wait(timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired):
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
 class _BaseClipSession:
-    """Shared rolling-chunk lifecycle for screen and audio clip buffers."""
+    """Continuous zero-cut rolling pre-buffer + forward recording session."""
 
     def __init__(
         self,
@@ -189,6 +250,7 @@ class _BaseClipSession:
         clip_duration: Optional[int] = None,
         chunk_seconds: float = DEFAULT_CHUNK_SECONDS,
         extension: str = "mp4",
+        segment_extension: Optional[str] = None,
     ) -> None:
         self.config = config
         self.output_folder = output_folder
@@ -197,22 +259,24 @@ class _BaseClipSession:
         )
         self.chunk_seconds = max(2.0, float(chunk_seconds))
         self.extension = extension
+        self.segment_extension = segment_extension or extension
 
         self.ring = ClipBufferRing(max_duration=self.clip_duration)
         self._temp_dir: Optional[Path] = None
-        self._chunk_index: int = 0
-        self._active_recorder = None
-        self._active_started_at: float = 0.0
+        self._seen_segments: set[Path] = set()
+        self._current_segment_started_at: float = 0.0
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
-        self._worker: Optional[threading.Thread] = None
+        self._watcher_thread: Optional[threading.Thread] = None
         self._is_running: bool = False
         self._is_recording_forward: bool = False
+        self._is_paused: bool = False
         self._prebuffer_seconds_locked: float = 0.0
         self._trim_start_locked: float = 0.0
         self._recording_started_at: float = 0.0
         self._error: Optional[str] = None
         self._last_output_path: Optional[str] = None
+        self._active_recorder = None  # used when recorder_factory is injected in tests
 
     @property
     def is_running(self) -> bool:
@@ -224,10 +288,7 @@ class _BaseClipSession:
 
     @property
     def is_paused(self) -> bool:
-        with self._lock:
-            if self._is_recording_forward and self._active_recorder is not None:
-                return bool(getattr(self._active_recorder, "is_paused", False))
-            return False
+        return self._is_paused
 
     @property
     def error(self) -> Optional[str]:
@@ -249,12 +310,6 @@ class _BaseClipSession:
         with self._lock:
             if not self._is_recording_forward:
                 return 0.0
-            if self._active_recorder is not None and hasattr(
-                self._active_recorder, "elapsed_time"
-            ):
-                return max(0.0, float(self._active_recorder.elapsed_time) - (
-                    self._recording_started_at - self._active_started_at
-                ))
             return max(0.0, time.monotonic() - self._recording_started_at)
 
     @property
@@ -262,82 +317,90 @@ class _BaseClipSession:
         with self._lock:
             if self._is_recording_forward:
                 return self._prebuffer_seconds_locked
-            active_elapsed = 0.0
-            if self._is_running and self._active_recorder is not None:
-                active_elapsed = max(0.0, time.monotonic() - self._active_started_at)
-            return min(float(self.clip_duration), self.ring.cached_seconds + active_elapsed)
+            active_elapsed = (
+                max(0.0, time.monotonic() - self._current_segment_started_at)
+                if self._is_running
+                else 0.0
+            )
+            return min(
+                float(self.clip_duration),
+                self.ring.cached_seconds + min(self.chunk_seconds, active_elapsed),
+            )
 
-    def _new_chunk_recorder(self, chunk_path: Path):
+    def _start_pipeline(self) -> bool:
         raise NotImplementedError
+
+    def _stop_pipeline(self) -> Optional[Path]:
+        """Stop the continuous capture pipeline; optionally return a single-file path (mock mode)."""
+        raise NotImplementedError
+
+    def _pause_pipeline(self, paused: bool) -> None:
+        pass
+
+    def _is_pipeline_alive(self) -> bool:
+        return True
 
     def _save_concat(self, chunks: list[ChunkRecord], trim_start: float, out: Path) -> Optional[str]:
         raise NotImplementedError
 
-    def _next_chunk_path(self) -> Path:
-        assert self._temp_dir is not None
-        self._chunk_index += 1
-        return self._temp_dir / f"chunk_{self._chunk_index:05d}.{self.extension}"
+    def _scan_segments(self) -> None:
+        """Register completed segments from ``_temp_dir`` and prune old ones if pre-buffering."""
+        if self._temp_dir is None or not self._temp_dir.exists():
+            return
+        files = sorted(self._temp_dir.glob(f"chunk_*.{self.segment_extension}"))
+        if len(files) <= 1:
+            return
+        # Every file except the newest is complete; the newest is still being written.
+        for seg_path in files[:-1]:
+            if seg_path in self._seen_segments:
+                continue
+            if seg_path.stat().st_size <= 0:
+                continue
+            self._seen_segments.add(seg_path)
+            self.ring.add_chunk(
+                ChunkRecord(
+                    path=seg_path,
+                    duration=self.chunk_seconds,
+                    created_at=time.time(),
+                ),
+                prune=not self._is_recording_forward,
+            )
+            self._current_segment_started_at = time.monotonic()
 
-    def _start_next_chunk(self) -> bool:
-        chunk_path = self._next_chunk_path()
-        rec = self._new_chunk_recorder(chunk_path)
-        if not rec.initialize():
-            self._error = "Failed to initialize clip chunk recorder."
-            return False
-        if not rec.start():
-            self._error = "Failed to start clip chunk recorder."
-            return False
-        self._active_recorder = rec
-        self._active_started_at = time.monotonic()
-        return True
-
-    def _rotate_active_chunk(self, *, start_next: bool) -> Optional[ChunkRecord]:
-        with self._lock:
-            rec = self._active_recorder
-            started_at = self._active_started_at
-            self._active_recorder = None
-            record: Optional[ChunkRecord] = None
-            if rec is not None:
-                elapsed = max(0.0, time.monotonic() - started_at)
-                finalized = rec.stop()
-                if finalized and Path(finalized).exists() and Path(finalized).stat().st_size > 0:
-                    record = ChunkRecord(
-                        path=Path(finalized),
-                        duration=max(0.5, elapsed),
-                        created_at=time.time(),
-                    )
-                    self.ring.add_chunk(record)
-            if start_next and not self._stop_event.is_set():
-                if not self._start_next_chunk():
-                    self._stop_event.set()
+    def _watcher_loop(self) -> None:
+        while not self._stop_event.wait(timeout=0.5):
+            with self._lock:
+                if not self._is_running:
+                    break
+                if not self._is_pipeline_alive():
+                    self._error = self._error or "Capture process exited unexpectedly."
                     self._is_running = False
-            return record
-
-    def _rotation_loop(self) -> None:
-        while not self._stop_event.wait(timeout=self.chunk_seconds):
-            if self._stop_event.is_set() or self._is_recording_forward:
-                break
-            self._rotate_active_chunk(start_next=True)
+                    self._stop_event.set()
+                    break
+                self._scan_segments()
 
     def start(self) -> bool:
-        """Start background rolling pre-buffer capture."""
+        """Start continuous background pre-buffer capture."""
         with self._lock:
             if self._is_running:
                 return False
             self._error = None
             self._is_recording_forward = False
+            self._is_paused = False
             self._prebuffer_seconds_locked = 0.0
             self._trim_start_locked = 0.0
+            self._seen_segments.clear()
             self._stop_event.clear()
             self._temp_dir = Path(tempfile.mkdtemp(prefix="reccli_clip_"))
-            if not self._start_next_chunk():
+            if not self._start_pipeline():
                 self._cleanup_temp_dir()
                 return False
+            self._current_segment_started_at = time.monotonic()
             self._is_running = True
-            self._worker = threading.Thread(
-                target=self._rotation_loop, daemon=True
+            self._watcher_thread = threading.Thread(
+                target=self._watcher_loop, daemon=True
             )
-            self._worker.start()
+            self._watcher_thread.start()
             return True
 
     def promote_to_recording(self) -> bool:
@@ -345,13 +408,13 @@ class _BaseClipSession:
         with self._lock:
             if not self._is_running or self._is_recording_forward:
                 return False
+            self._scan_segments()
             now = time.monotonic()
-            active_pre_elapsed = (
-                max(0.0, now - self._active_started_at)
-                if self._active_recorder is not None
-                else 0.0
+            active_elapsed = min(
+                self.chunk_seconds,
+                max(0.0, now - self._current_segment_started_at),
             )
-            total_pre = self.ring.total_duration + active_pre_elapsed
+            total_pre = self.ring.total_duration + active_elapsed
             self._trim_start_locked = max(0.0, total_pre - float(self.clip_duration))
             self._prebuffer_seconds_locked = min(float(self.clip_duration), total_pre)
             self._recording_started_at = now
@@ -359,40 +422,50 @@ class _BaseClipSession:
             return True
 
     def pause(self) -> None:
-        """Pause or resume the active recording after promotion."""
+        """Pause or resume the continuous capture pipeline after promotion."""
         with self._lock:
-            if self._is_recording_forward and self._active_recorder is not None:
-                pause_fn = getattr(self._active_recorder, "pause", None)
-                if pause_fn is not None:
-                    pause_fn()
+            if not self._is_recording_forward or not self._is_running:
+                return
+            self._is_paused = not self._is_paused
+            self._pause_pipeline(self._is_paused)
 
     def stop_and_save(self, output_path: Optional[str] = None) -> Optional[str]:
-        """Stop recording and save one continuous file: [up to 2m pre-buffer] + [forward recording]."""
+        """Stop continuous capture and save [up to 2m pre-buffer] + [forward recording] as one file."""
         self._stop_event.set()
-        if self._worker is not None and self._worker is not threading.current_thread():
-            self._worker.join(timeout=10)
-        self._worker = None
+        if self._watcher_thread is not None and self._watcher_thread is not threading.current_thread():
+            self._watcher_thread.join(timeout=10)
+        self._watcher_thread = None
 
         with self._lock:
             if not self._is_running and not self.ring.chunks:
                 return None
+            if self._is_paused:
+                self._is_paused = False
+                self._pause_pipeline(False)
 
-            # Stop the active continuous recorder without pruning the ring.
-            rec = self._active_recorder
-            started_at = self._active_started_at
-            self._active_recorder = None
-            chunks = list(self.ring.chunks)
-            if rec is not None:
-                elapsed = max(0.0, time.monotonic() - started_at)
-                finalized = rec.stop()
-                if finalized and Path(finalized).exists() and Path(finalized).stat().st_size > 0:
-                    chunks.append(
-                        ChunkRecord(
-                            path=Path(finalized),
-                            duration=max(0.5, elapsed),
-                            created_at=time.time(),
+            mock_single = self._stop_pipeline()
+
+            chunks: list[ChunkRecord] = []
+            if self._temp_dir is not None and self._temp_dir.exists():
+                for seg_path in sorted(
+                    self._temp_dir.glob(f"chunk_*.{self.segment_extension}")
+                ):
+                    if seg_path.exists() and seg_path.stat().st_size > 0:
+                        chunks.append(
+                            ChunkRecord(
+                                path=seg_path,
+                                duration=self.chunk_seconds,
+                                created_at=time.time(),
+                            )
                         )
+            if not chunks and mock_single is not None and mock_single.exists():
+                chunks.append(
+                    ChunkRecord(
+                        path=mock_single,
+                        duration=max(0.5, time.monotonic() - self._current_segment_started_at),
+                        created_at=time.time(),
                     )
+                )
 
             trim_start = (
                 self._trim_start_locked
@@ -424,7 +497,6 @@ class _BaseClipSession:
             return None
 
         self._last_output_path = saved
-        # Clean up temp chunk files and temp dir only after a successful save.
         for chunk in chunks:
             try:
                 chunk.path.unlink()
@@ -435,13 +507,16 @@ class _BaseClipSession:
         return saved
 
     def stop(self) -> None:
-        """Cancel rolling pre-buffer capture and remove all temporary buffer files."""
+        """Cancel capture and remove all temporary buffer files."""
         self._stop_event.set()
-        if self._worker is not None and self._worker is not threading.current_thread():
-            self._worker.join(timeout=10)
-        self._worker = None
+        if self._watcher_thread is not None and self._watcher_thread is not threading.current_thread():
+            self._watcher_thread.join(timeout=10)
+        self._watcher_thread = None
         with self._lock:
-            self._rotate_active_chunk(start_next=False)
+            if self._is_paused:
+                self._is_paused = False
+                self._pause_pipeline(False)
+            self._stop_pipeline()
             self._is_running = False
             self._is_recording_forward = False
             self.ring.clear()
@@ -454,7 +529,7 @@ class _BaseClipSession:
 
 
 class ScreenClipSession(_BaseClipSession):
-    """Medal-style rolling screen+audio clip buffer (up to 2 minutes)."""
+    """Continuous zero-cut screen+audio retroactive recording (up to 2-minute pre-buffer)."""
 
     def __init__(
         self,
@@ -466,7 +541,7 @@ class ScreenClipSession(_BaseClipSession):
         clip_duration: Optional[int] = None,
         chunk_seconds: float = DEFAULT_CHUNK_SECONDS,
         region: Optional[tuple[int, int, int, int]] = None,
-        recorder_factory: Optional[Callable[..., ScreenRecorder]] = None,
+        recorder_factory: Optional[Callable[..., object]] = None,
     ) -> None:
         super().__init__(
             config=config,
@@ -474,24 +549,354 @@ class ScreenClipSession(_BaseClipSession):
             clip_duration=clip_duration,
             chunk_seconds=chunk_seconds,
             extension="mp4",
+            segment_extension="mp4" if recorder_factory is not None else "mkv",
         )
         self.record_system_audio = record_system_audio
         self.record_mic = record_mic
         self.region = region
-        self._recorder_factory = recorder_factory or ScreenRecorder
+        self._recorder_factory = recorder_factory
 
-    def _new_chunk_recorder(self, chunk_path: Path):
-        return self._recorder_factory(
-            config=self.config,
-            output_path=str(chunk_path),
-            record_system_audio=self.record_system_audio,
-            record_mic=self.record_mic,
-            region=self.region,
+        self._wf_process: Optional[subprocess.Popen] = None
+        self._ffmpeg_process: Optional[subprocess.Popen] = None
+        self._feeder_thread: Optional[threading.Thread] = None
+        self._feeder_stop = threading.Event()
+        self._capture_monitor: Optional[dict[str, int]] = None
+
+    def _build_audio_input_args(self) -> tuple[list[str], list[str], bool]:
+        """Build continuous PulseAudio/PipeWire FFmpeg inputs so audio never restarts."""
+        input_args: list[str] = []
+        audio_sources: list[str] = []
+
+        if self.record_system_audio:
+            mon = _get_pipewire_monitor()
+            if not mon:
+                self._error = "No PipeWire/PulseAudio system audio monitor found."
+                return [], [], False
+            audio_sources.append(mon)
+
+        if self.record_mic:
+            mic = _get_pipewire_mic()
+            if not mic:
+                self._error = "No PipeWire/PulseAudio microphone source found."
+                return [], [], False
+            audio_sources.append(mic)
+
+        for src in audio_sources:
+            input_args += ["-thread_queue_size", "1024", "-f", "pulse", "-i", src]
+
+        map_args: list[str] = []
+        if len(audio_sources) == 2:
+            map_args = [
+                "-filter_complex",
+                "[1:a]aformat=sample_rates=48000:channel_layouts=stereo[a0];"
+                "[2:a]aformat=sample_rates=48000:channel_layouts=stereo[a1];"
+                "[a0][a1]amix=inputs=2:duration=longest:normalize=0:dropout_transition=0[aout]",
+                "-map",
+                "0:v",
+                "-map",
+                "[aout]",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+            ]
+        elif len(audio_sources) == 1:
+            map_args = [
+                "-map",
+                "0:v",
+                "-map",
+                "1:a",
+                "-af",
+                "aformat=sample_rates=48000:channel_layouts=stereo",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+            ]
+        else:
+            map_args = ["-map", "0:v", "-an"]
+
+        return input_args, map_args, True
+
+    def _start_pipeline(self) -> bool:
+        assert self._temp_dir is not None
+        if self._recorder_factory is not None:
+            chunk_path = self._temp_dir / f"chunk_00001.{self.segment_extension}"
+            rec = self._recorder_factory(
+                config=self.config,
+                output_path=str(chunk_path),
+                record_system_audio=self.record_system_audio,
+                record_mic=self.record_mic,
+                region=self.region,
+            )
+            if not rec.initialize() or not rec.start():
+                self._error = "Failed to start mock screen recorder."
+                return False
+            self._active_recorder = rec
+            return True
+
+        audio_inputs, map_args, ok = self._build_audio_input_args()
+        if not ok:
+            return False
+
+        seg_pattern = str(self._temp_dir / f"chunk_%05d.{self.segment_extension}")
+        crf = get_quality_crf(self.config.quality)
+        preset = get_quality_preset(self.config.quality)
+        fps = self.config.fps
+        gop = max(fps, fps * 2)
+
+        if os.environ.get("WAYLAND_DISPLAY"):
+            if not shutil.which("wf-recorder"):
+                self._error = "wf-recorder was not found on PATH."
+                return False
+            wf_cmd = [
+                "wf-recorder",
+                "-D",
+                "-r",
+                str(fps),
+                "-c",
+                "libx264",
+                "-p",
+                f"preset={preset}",
+                "-p",
+                f"crf={crf}",
+                "-p",
+                f"g={gop}",
+                "-m",
+                "matroska",
+                "-f",
+                "/dev/stdout",
+            ]
+            if self.region:
+                x, y, w, h = self.region
+                wf_cmd += ["-g", f"{x},{y} {w}x{h}"]
+            try:
+                self._wf_process = subprocess.Popen(
+                    wf_cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                )
+            except OSError as exc:
+                self._error = f"Could not start wf-recorder: {exc}"
+                return False
+
+            ff_cmd = [
+                "ffmpeg",
+                "-y",
+                "-thread_queue_size",
+                "1024",
+                "-f",
+                "matroska",
+                "-i",
+                "pipe:0",
+                *audio_inputs,
+                *map_args,
+                "-c:v",
+                "copy",
+                "-f",
+                "segment",
+                "-segment_time",
+                f"{self.chunk_seconds:.3f}",
+                "-reset_timestamps",
+                "1",
+                seg_pattern,
+            ]
+            try:
+                self._ffmpeg_process = subprocess.Popen(
+                    ff_cmd,
+                    stdin=self._wf_process.stdout,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                )
+                if self._wf_process.stdout is not None:
+                    self._wf_process.stdout.close()
+            except OSError as exc:
+                self._error = f"Could not start ffmpeg segmenter: {exc}"
+                _stop_process_gracefully(self._wf_process)
+                self._wf_process = None
+                return False
+
+            time.sleep(0.25)
+            if self._wf_process.poll() is not None or self._ffmpeg_process.poll() is not None:
+                self._error = "Wayland continuous capture exited immediately."
+                _stop_process_gracefully(self._wf_process)
+                _stop_process_gracefully(self._ffmpeg_process)
+                self._wf_process = None
+                self._ffmpeg_process = None
+                return False
+            return True
+
+        # X11 continuous capture via mss -> single ffmpeg segmenter
+        if mss is None:
+            self._error = "mss is not installed. Run: pip install mss"
+            return False
+        try:
+            with mss.mss() as sct:
+                mon = sct.monitors[1]
+                if self.region:
+                    x, y, w, h = self.region
+                    cap = {
+                        "left": mon["left"] + x,
+                        "top": mon["top"] + y,
+                        "width": w if w % 2 == 0 else w - 1,
+                        "height": h if h % 2 == 0 else h - 1,
+                    }
+                else:
+                    cap = {
+                        "left": mon["left"],
+                        "top": mon["top"],
+                        "width": mon["width"] if mon["width"] % 2 == 0 else mon["width"] - 1,
+                        "height": mon["height"] if mon["height"] % 2 == 0 else mon["height"] - 1,
+                    }
+                self._capture_monitor = cap
+        except Exception as exc:
+            self._error = f"Could not query screen dimensions: {exc}"
+            return False
+
+        ff_cmd = [
+            "ffmpeg",
+            "-y",
+            "-thread_queue_size",
+            "1024",
+            "-f",
+            "rawvideo",
+            "-pixel_format",
+            "bgra",
+            "-video_size",
+            f"{self._capture_monitor['width']}x{self._capture_monitor['height']}",
+            "-framerate",
+            str(fps),
+            "-i",
+            "pipe:0",
+            *audio_inputs,
+            *map_args,
+            "-c:v",
+            "libx264",
+            "-preset",
+            preset,
+            "-crf",
+            str(crf),
+            "-pix_fmt",
+            "yuv420p",
+            "-g",
+            str(gop),
+            "-keyint_min",
+            str(fps),
+            "-sc_threshold",
+            "0",
+            "-f",
+            "segment",
+            "-segment_time",
+            f"{self.chunk_seconds:.3f}",
+            "-reset_timestamps",
+            "1",
+            seg_pattern,
+        ]
+        try:
+            self._ffmpeg_process = subprocess.Popen(
+                ff_cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError as exc:
+            self._error = f"Could not start ffmpeg segmenter: {exc}"
+            return False
+
+        self._feeder_stop.clear()
+        self._feeder_thread = threading.Thread(
+            target=self._x11_feeder_loop, daemon=True
         )
+        self._feeder_thread.start()
+        return True
+
+    def _x11_feeder_loop(self) -> None:
+        assert self._capture_monitor is not None
+        assert self._ffmpeg_process is not None
+        frame_interval = 1.0 / max(1, self.config.fps)
+        next_frame_at = time.perf_counter()
+        last_frame: Optional[bytes] = None
+        try:
+            with mss.mss() as sct:
+                while not self._feeder_stop.is_set():
+                    if self._is_paused:
+                        time.sleep(0.05)
+                        next_frame_at = time.perf_counter()
+                        continue
+                    now = time.perf_counter()
+                    if now < next_frame_at:
+                        time.sleep(min(0.02, next_frame_at - now))
+                        continue
+                    img = sct.grab(self._capture_monitor)
+                    last_frame = bytes(img.bgra)
+                    while next_frame_at <= now and not self._feeder_stop.is_set():
+                        if self._ffmpeg_process.poll() is not None:
+                            return
+                        if self._ffmpeg_process.stdin is not None:
+                            self._ffmpeg_process.stdin.write(last_frame)
+                        next_frame_at += frame_interval
+        except (OSError, ValueError):
+            pass
+
+    def _is_pipeline_alive(self) -> bool:
+        if self._active_recorder is not None:
+            return True
+        if self._wf_process is not None and self._wf_process.poll() is not None:
+            return False
+        if self._ffmpeg_process is not None and self._ffmpeg_process.poll() is not None:
+            return False
+        return True
+
+    def _pause_pipeline(self, paused: bool) -> None:
+        if self._active_recorder is not None:
+            pause_fn = getattr(self._active_recorder, "pause", None)
+            if pause_fn is not None:
+                pause_fn()
+            return
+        sig = signal.SIGSTOP if paused else signal.SIGCONT
+        for proc in (self._wf_process, self._ffmpeg_process):
+            if proc is not None and proc.poll() is None:
+                try:
+                    os.kill(proc.pid, sig)
+                except OSError:
+                    pass
+
+    def _stop_pipeline(self) -> Optional[Path]:
+        if self._active_recorder is not None:
+            rec = self._active_recorder
+            self._active_recorder = None
+            out = rec.stop()
+            return Path(out) if out else None
+
+        self._feeder_stop.set()
+        if self._feeder_thread is not None and self._feeder_thread is not threading.current_thread():
+            self._feeder_thread.join(timeout=5)
+        self._feeder_thread = None
+
+        if self._wf_process is not None:
+            _stop_process_gracefully(self._wf_process)
+            self._wf_process = None
+            if self._ffmpeg_process is not None:
+                try:
+                    self._ffmpeg_process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    _stop_process_gracefully(self._ffmpeg_process)
+                self._ffmpeg_process = None
+        elif self._ffmpeg_process is not None:
+            if self._ffmpeg_process.stdin is not None:
+                try:
+                    self._ffmpeg_process.stdin.close()
+                except OSError:
+                    pass
+            try:
+                self._ffmpeg_process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                _stop_process_gracefully(self._ffmpeg_process)
+            self._ffmpeg_process = None
+        return None
 
     def _save_concat(self, chunks: list[ChunkRecord], trim_start: float, out: Path) -> Optional[str]:
-        from utils import get_quality_crf, get_quality_preset
-
         return _concat_chunks_ffmpeg(
             chunks,
             trim_start,
@@ -503,7 +908,7 @@ class ScreenClipSession(_BaseClipSession):
 
 
 class AudioClipSession(_BaseClipSession):
-    """Rolling audio-only clip buffer (up to 2 minutes)."""
+    """Continuous zero-cut audio retroactive recording (up to 2-minute pre-buffer)."""
 
     def __init__(
         self,
@@ -514,7 +919,7 @@ class AudioClipSession(_BaseClipSession):
         record_mic: bool = False,
         clip_duration: Optional[int] = None,
         chunk_seconds: float = DEFAULT_CHUNK_SECONDS,
-        recorder_factory: Optional[Callable[..., AudioRecorder]] = None,
+        recorder_factory: Optional[Callable[..., object]] = None,
     ) -> None:
         super().__init__(
             config=config,
@@ -522,17 +927,124 @@ class AudioClipSession(_BaseClipSession):
             clip_duration=clip_duration,
             chunk_seconds=chunk_seconds,
             extension="mp3",
+            segment_extension="mp3",
         )
         self.record_system = record_system
         self.record_mic = record_mic
-        self._recorder_factory = recorder_factory or AudioRecorder
+        self._recorder_factory = recorder_factory
+        self._ffmpeg_process: Optional[subprocess.Popen] = None
 
-    def _new_chunk_recorder(self, chunk_path: Path):
-        return self._recorder_factory(
-            output_path=str(chunk_path),
-            record_system=self.record_system,
-            record_mic=self.record_mic,
-        )
+    def _start_pipeline(self) -> bool:
+        assert self._temp_dir is not None
+        if self._recorder_factory is not None:
+            chunk_path = self._temp_dir / f"chunk_00001.{self.segment_extension}"
+            rec = self._recorder_factory(
+                output_path=str(chunk_path),
+                record_system=self.record_system,
+                record_mic=self.record_mic,
+            )
+            if not rec.initialize() or not rec.start():
+                self._error = "Failed to start mock audio recorder."
+                return False
+            self._active_recorder = rec
+            return True
+
+        sources: list[str] = []
+        if self.record_system:
+            mon = _get_pipewire_monitor()
+            if not mon:
+                self._error = "No PipeWire/PulseAudio system audio monitor found."
+                return False
+            sources.append(mon)
+        if self.record_mic:
+            mic = _get_pipewire_mic()
+            if not mic:
+                self._error = "No PipeWire/PulseAudio microphone source found."
+                return False
+            sources.append(mic)
+        if not sources:
+            self._error = "No audio source selected."
+            return False
+
+        cmd = ["ffmpeg", "-y"]
+        for src in sources:
+            cmd += ["-thread_queue_size", "1024", "-f", "pulse", "-i", src]
+        if len(sources) == 2:
+            cmd += [
+                "-filter_complex",
+                "[0:a]aformat=sample_rates=48000:channel_layouts=stereo[a0];"
+                "[1:a]aformat=sample_rates=48000:channel_layouts=stereo[a1];"
+                "[a0][a1]amix=inputs=2:duration=longest:normalize=0:dropout_transition=0[aout]",
+                "-map",
+                "[aout]",
+            ]
+        else:
+            cmd += ["-af", "aformat=sample_rates=48000:channel_layouts=stereo"]
+
+        seg_pattern = str(self._temp_dir / f"chunk_%05d.{self.segment_extension}")
+        cmd += [
+            "-codec:a",
+            "libmp3lame",
+            "-q:a",
+            "2",
+            "-f",
+            "segment",
+            "-segment_time",
+            f"{self.chunk_seconds:.3f}",
+            "-reset_timestamps",
+            "1",
+            seg_pattern,
+        ]
+        try:
+            self._ffmpeg_process = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError as exc:
+            self._error = f"Could not start ffmpeg audio segmenter: {exc}"
+            return False
+
+        time.sleep(0.2)
+        if self._ffmpeg_process.poll() is not None:
+            self._error = "Audio segmenter exited immediately."
+            self._ffmpeg_process = None
+            return False
+        return True
+
+    def _is_pipeline_alive(self) -> bool:
+        if self._active_recorder is not None:
+            return True
+        if self._ffmpeg_process is not None and self._ffmpeg_process.poll() is not None:
+            return False
+        return True
+
+    def _pause_pipeline(self, paused: bool) -> None:
+        if self._active_recorder is not None:
+            pause_fn = getattr(self._active_recorder, "pause", None)
+            if pause_fn is not None:
+                pause_fn()
+            return
+        if self._ffmpeg_process is not None and self._ffmpeg_process.poll() is None:
+            try:
+                os.kill(
+                    self._ffmpeg_process.pid,
+                    signal.SIGSTOP if paused else signal.SIGCONT,
+                )
+            except OSError:
+                pass
+
+    def _stop_pipeline(self) -> Optional[Path]:
+        if self._active_recorder is not None:
+            rec = self._active_recorder
+            self._active_recorder = None
+            out = rec.stop()
+            return Path(out) if out else None
+
+        _stop_process_gracefully(self._ffmpeg_process)
+        self._ffmpeg_process = None
+        return None
 
     def _save_concat(self, chunks: list[ChunkRecord], trim_start: float, out: Path) -> Optional[str]:
         return _concat_chunks_ffmpeg(
