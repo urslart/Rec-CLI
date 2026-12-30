@@ -4,7 +4,7 @@ set -Eeuo pipefail
 project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 data_home="${XDG_DATA_HOME:-${HOME}/.local/share}"
 bin_home="${XDG_BIN_HOME:-${HOME}/.local/bin}"
-install_dir="${data_home}/reccli"
+install_dir="${project_dir}"
 venv_dir="${install_dir}/.venv"
 launcher="${bin_home}/reccli"
 

@@ -53,13 +53,20 @@ are running. Wayland screen capture uses `wf-recorder`; X11 uses MSS.
 Linux system audio records directly from the current default speaker's `.monitor`
 source through PipeWire's PulseAudio compatibility interface (`parec`/`pactl`).
 
-The installer puts a private Python environment in
-`~/.local/share/reccli/venv` and the `reccli` command in `~/.local/bin`.
+The installer puts a private Python environment in `.venv/` inside the cloned
+project folder and the `reccli` command in `~/.local/bin`.
 If `~/.local/bin` is not already on your PATH, add it using the command printed
 by the installer. Then launch RecCLI from any folder:
 
 ```bash
 reccli
+```
+
+To uninstall completely, run:
+
+```bash
+./uninstall.sh           # keeps ~/.config/reccli settings
+./uninstall.sh --config  # also removes ~/.config/reccli settings
 ```
 
 Settings are stored in `~/.config/reccli/config.json` and new recordings go to
