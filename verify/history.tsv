@@ -62,3 +62,9 @@ ts	id	event	commit	hash	note	result
 2026-12-27T12:35:41Z	clip-duration-bound	sync	7aa19e4	da7df191a1bd4c1b	Decoupled Wayland video and audio segmenters for full 60fps without pipe backpressure	holds
 2026-12-27T12:35:41Z	ring-buffer-bound	sync	7aa19e4	288fd9409e6a0b3b	Decoupled Wayland video and audio segmenters for full 60fps without pipe backpressure	holds
 2026-12-27T12:35:41Z	promote-cleanup	sync	7aa19e4	288fd9409e6a0b3b	Decoupled Wayland video and audio segmenters for full 60fps without pipe backpressure	holds
+2026-12-30T08:40:57Z	clip-duration-bound	run	18a5810	cc503e0645d6ca28	exit 0, 0.2 s	holds
+2026-12-30T08:40:57Z	ring-buffer-bound	run	18a5810	b272b7a673b42d44	exit 0, 0.1 s	holds
+2026-12-30T08:40:58Z	promote-cleanup	run	18a5810	b272b7a673b42d44	exit 0, 0.1 s	holds
+2026-12-30T08:40:58Z	clip-duration-bound	sync	18a5810	cc503e0645d6ca28	Preserve audio chunks on failed save in decoupled Wayland segmenter	holds
+2026-12-30T08:40:58Z	ring-buffer-bound	sync	18a5810	b272b7a673b42d44	Preserve audio chunks on failed save in decoupled Wayland segmenter	holds
+2026-12-30T08:40:58Z	promote-cleanup	sync	18a5810	b272b7a673b42d44	Preserve audio chunks on failed save in decoupled Wayland segmenter	holds

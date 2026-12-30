@@ -1068,6 +1068,7 @@ class ScreenClipSession(_BaseClipSession):
         out.parent.mkdir(parents=True, exist_ok=True)
         v_concat = out.parent / f".{out.stem}_vconcat.txt"
         a_concat = out.parent / f".{out.stem}_aconcat.txt"
+        saved = False
         try:
             v_lines = [
                 f"file '{str(c.path).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'"
@@ -1120,6 +1121,7 @@ class ScreenClipSession(_BaseClipSession):
             if result.returncode != 0 or not out.exists():
                 console.print(f"[red]FFmpeg error saving recording: {result.stderr[-400:]}[/red]")
                 return None
+            saved = True
             return str(out)
         except (OSError, subprocess.SubprocessError) as exc:
             console.print(f"[red]Could not save recording: {exc}[/red]")
@@ -1130,8 +1132,8 @@ class ScreenClipSession(_BaseClipSession):
                     f.unlink()
                 except OSError:
                     pass
-            for p in audio_chunks:
-                if out.exists():
+            if saved:
+                for p in audio_chunks:
                     try:
                         p.unlink()
                     except OSError:
