@@ -1,7 +1,0 @@
-# made by 100x verify mutate
-# command: python3 verify/check_clip.py
-# defect: clip.py:346 edit: Allow promote when not running or already promoted
-# exit: 1
-# digest: 3922e6376edd1014
-FAIL  promote-cleanup. a planted defect made the check fail at clip.py:346: edit: Allow promote when not running or already promoted (exit 1)
-FAIL: promote before start must fail
