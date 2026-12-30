@@ -7,6 +7,7 @@ A lightweight, modern command-line screen and audio recorder for Linux.
 - **Screen Recording** — Capture your entire screen as MP4
 - **Audio Recording** — Record system audio and/or microphone as MP3
 - **Screen + Audio** — Record screen with system audio and microphone
+- **Replay Clip Buffer** — Medal-style rolling background buffer (up to 2 minutes) for screen and audio
 - **Live Status** — Real-time elapsed time and file size during recording
 - **Pause/Resume** — Pause and resume recordings on the fly
 - **Configurable** — FPS, quality, output folder, countdown, filename format
@@ -104,6 +105,8 @@ reccli --version
 | `--microphone` | Record microphone audio                              |
 | `--duration N` | Stop after `N` seconds (positive number)             |
 | `--region X,Y,W,H` | Capture a region (requires `--screen`)           |
+| `--clip`       | Run in Medal-style rolling clip buffer mode (up to 2 min) |
+| `--clip-duration N` | Clip buffer window in seconds (`10`–`120`, implies `--clip`) |
 | `--verbose`    | Show a full traceback on fatal errors                |
 | `--version`    | Print the version and exit                           |
 
@@ -141,6 +144,8 @@ Choose from:
 - Screen only (no audio)
 - Screen + System Audio
 - Screen + System Audio + Microphone
+- Retroactive Recording (up to 2 min Pre-Buffer): Screen + System Audio + Microphone
+- Retroactive Recording (up to 2 min Pre-Buffer): Screen + System Audio
 
 ### Audio Recording
 
@@ -148,8 +153,20 @@ Choose from:
 - System Audio only
 - Microphone only
 - System Audio + Microphone
+- Retroactive Recording (up to 2 min Pre-Buffer): System Audio
+- Retroactive Recording (up to 2 min Pre-Buffer): Microphone
+- Retroactive Recording (up to 2 min Pre-Buffer): System + Microphone
 
 All audio recordings are saved as MP3.
+
+### Retroactive Recording (Up to 2-Minute Pre-Buffer)
+
+Retroactive Recording runs lightly in the background while RecCLI is open, caching rolling 10-second chunks and automatically discarding anything older than your configured pre-buffer window (default `120` seconds / 2 minutes, configurable from `10` to `120` seconds in **Settings -> Clip Buffer** or `--clip-duration`).
+
+- Press **R** in the terminal (or send `SIGUSR1`, e.g. `pkill -USR1 -f reccli` from a compositor keybind) to **start recording** seamlessly from up to 2 minutes *before* that moment — without a cut.
+- Once started, it continues recording normally (`P` = Pause/Resume, `S` = Stop & Save) until you stop it, saving one continuous MP4 or MP3 containing `[up to 2m pre-buffer] + [everything recorded until you stopped]`.
+- Press **S** before starting (or `Ctrl+C` while pre-buffering) to cancel without saving.
+- **Limits:** RecCLI must stay running in a terminal while pre-buffering, and the pre-buffer window is capped at 120 seconds (2 minutes).
 
 ### During Recording
 
@@ -186,6 +203,7 @@ Configurable through the Settings menu:
 | Output Folder    | ~/Videos/RecCLI/                               | Any valid path        |
 | Countdown        | 3 seconds                                      | 0–10 seconds          |
 | Filename Format  | recording_{YYYY}-{MM}-{DD}_{HH}-{MM}-{SS}     | Custom pattern        |
+| Clip Buffer      | 120 seconds (2 minutes)                        | 10–120 seconds        |
 
 Filename placeholders are `{YYYY}` year, `{MM}` month, `{DD}` day, `{HH}`
 hour, `{MIN}` minute, and `{SS}` second. The legacy default reuses `{MM}`
@@ -203,6 +221,7 @@ defaults are used.
 reccli/
 ├── main.py            # Entry point
 ├── menu.py            # Menu display and navigation
+├── clip.py            # Rolling replay-clip buffer (up to 2 minutes)
 ├── recorder.py        # Screen recording (MSS + FFmpeg)
 ├── audio.py           # Audio recording (SoundDevice + SoundFile)
 ├── settings.py        # Settings menu

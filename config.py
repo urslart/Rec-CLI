@@ -14,6 +14,9 @@ DEFAULT_QUALITY: str = "high"
 DEFAULT_OUTPUT: str = str(Path.home() / "Videos" / "RecCLI")
 DEFAULT_COUNTDOWN: int = 3
 DEFAULT_FILENAME_FORMAT: str = "recording_{YYYY}-{MM}-{DD}_{HH}-{MM}-{SS}"
+DEFAULT_CLIP_DURATION: int = 120
+MIN_CLIP_DURATION: int = 10
+MAX_CLIP_DURATION: int = 120
 
 VALID_FPS_OPTIONS: list[int] = [15, 24, 30, 60]
 VALID_QUALITY_OPTIONS: list[str] = ["low", "medium", "high"]
@@ -34,6 +37,7 @@ class Config:
     output_folder: str = DEFAULT_OUTPUT
     countdown: int = DEFAULT_COUNTDOWN
     filename_format: str = DEFAULT_FILENAME_FORMAT
+    clip_duration: int = DEFAULT_CLIP_DURATION
 
     def to_dict(self) -> dict[str, Any]:
         """Convert configuration to a dictionary."""
@@ -68,12 +72,21 @@ class Config:
         if not isinstance(filename_format, str) or not filename_format.strip():
             filename_format = DEFAULT_FILENAME_FORMAT
 
+        clip_duration = data.get("clip_duration", DEFAULT_CLIP_DURATION)
+        if (
+            type(clip_duration) is not int
+            or clip_duration < MIN_CLIP_DURATION
+            or clip_duration > MAX_CLIP_DURATION
+        ):
+            clip_duration = DEFAULT_CLIP_DURATION
+
         return cls(
             fps=fps,
             quality=quality,
             output_folder=output_folder,
             countdown=countdown,
             filename_format=filename_format,
+            clip_duration=clip_duration,
         )
 
 

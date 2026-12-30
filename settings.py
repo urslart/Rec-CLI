@@ -7,6 +7,8 @@ from rich.panel import Panel
 from rich.prompt import Prompt
 
 from config import (
+    MAX_CLIP_DURATION,
+    MIN_CLIP_DURATION,
     VALID_FPS_OPTIONS,
     VALID_QUALITY_OPTIONS,
     Config,
@@ -34,12 +36,13 @@ def settings_menu(config: Config) -> Config:
             f"  [white]3.[/white] Output Folder     [dim]({config.output_folder})[/dim]\n"
             f"  [white]4.[/white] Countdown         [dim]({config.countdown}s)[/dim]\n"
             f"  [white]5.[/white] Filename Format   [dim]({config.filename_format})[/dim]\n"
-            f"  [white]6.[/white] Reset Settings\n"
-            f"  [white]7.[/white] Back\n"
+            f"  [white]6.[/white] Clip Buffer       [dim]({config.clip_duration}s)[/dim]\n"
+            f"  [white]7.[/white] Reset Settings\n"
+            f"  [white]8.[/white] Back\n"
         )
 
         console.print(Panel(settings_text, border_style="bright_blue"))
-        choice = Prompt.ask("Select an option", choices=["1","2","3","4","5","6","7"], default="7")
+        choice = Prompt.ask("Select an option", choices=["1","2","3","4","5","6","7","8"], default="8")
 
         if choice == "1":
             config = _change_fps(config)
@@ -52,8 +55,10 @@ def settings_menu(config: Config) -> Config:
         elif choice == "5":
             config = _change_filename_format(config)
         elif choice == "6":
-            config = _reset_settings()
+            config = _change_clip_duration(config)
         elif choice == "7":
+            config = _reset_settings()
+        elif choice == "8":
             break
 
     return config
@@ -162,6 +167,32 @@ def _change_filename_format(config: Config) -> Config:
         config.filename_format = fmt
         save_config(config)
         console.print(f"[green]Filename format set to '{config.filename_format}'.[/green]")
+    return config
+
+
+def _change_clip_duration(config: Config) -> Config:
+    """Change the rolling clip buffer duration (10-120s)."""
+    console.print(f"\n[cyan]Current clip buffer:[/cyan] {config.clip_duration}s")
+    console.print(
+        f"[dim]Enter a value between {MIN_CLIP_DURATION} and {MAX_CLIP_DURATION} seconds (max 2 minutes).[/dim]"
+    )
+
+    value = Prompt.ask(
+        "Enter clip buffer duration (seconds)",
+        default=str(config.clip_duration),
+    )
+    try:
+        duration = int(value)
+        if MIN_CLIP_DURATION <= duration <= MAX_CLIP_DURATION:
+            config.clip_duration = duration
+            save_config(config)
+            console.print(f"[green]Clip buffer set to {config.clip_duration}s.[/green]")
+        else:
+            console.print(
+                f"[yellow]Value must be between {MIN_CLIP_DURATION} and {MAX_CLIP_DURATION}.[/yellow]"
+            )
+    except ValueError:
+        console.print("[yellow]Invalid number. No changes made.[/yellow]")
     return config
 
 

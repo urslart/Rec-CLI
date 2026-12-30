@@ -1,5 +1,6 @@
 """Menu display and navigation for RecCLI."""
 
+import signal
 import sys
 import time
 from pathlib import Path
@@ -10,6 +11,7 @@ from rich.panel import Panel
 from rich.prompt import Prompt
 
 from audio import AudioRecorder
+from clip import AudioClipSession, ScreenClipSession
 from config import Config, load_config
 from recorder import ScreenRecorder
 from settings import settings_menu
@@ -46,13 +48,14 @@ def display_main_menu(config: Config) -> None:
         "\n"
         f"  FPS      : [green]{config.fps}[/green]\n"
         f"  Quality  : [green]{config.quality.capitalize()}[/green]\n"
+        f"  Clip     : [green]{config.clip_duration}s[/green]\n"
         f"  Output   : [green]{config.output_folder}/[/green]\n"
     )
 
     console.print(Panel(menu_text, border_style="bright_blue", width=40))
 
 
-def display_screen_menu() -> str:
+def display_screen_menu(clip_seconds: int = 120) -> str:
     """Display screen recording options. Returns the user's choice."""
     menu_text = (
         "[bold cyan]Screen Recording[/bold cyan]\n"
@@ -60,13 +63,17 @@ def display_screen_menu() -> str:
         "  [white]1.[/white] Screen Only\n"
         "  [white]2.[/white] Screen + System Audio\n"
         "  [white]3.[/white] Screen + System Audio + Microphone\n"
-        "  [white]4.[/white] Back\n"
+        f"  [white]4.[/white] Retroactive ({clip_seconds}s): Screen + System Audio + Mic\n"
+        f"  [white]5.[/white] Retroactive ({clip_seconds}s): Screen + System Audio\n"
+        "  [white]6.[/white] Back\n"
     )
     console.print(Panel(menu_text, border_style="bright_blue"))
-    return Prompt.ask("Select an option", choices=["1", "2", "3", "4"], default="4")
+    return Prompt.ask(
+        "Select an option", choices=["1", "2", "3", "4", "5", "6"], default="6"
+    )
 
 
-def display_audio_menu() -> str:
+def display_audio_menu(clip_seconds: int = 120) -> str:
     """Display audio recording options. Returns the user's choice."""
     menu_text = (
         "[bold cyan]Audio Recording[/bold cyan]\n"
@@ -74,10 +81,17 @@ def display_audio_menu() -> str:
         "  [white]1.[/white] System Audio\n"
         "  [white]2.[/white] Microphone\n"
         "  [white]3.[/white] System + Microphone\n"
-        "  [white]4.[/white] Back\n"
+        f"  [white]4.[/white] Retroactive Recording ({clip_seconds}s Pre-Buffer): System Audio\n"
+        f"  [white]5.[/white] Retroactive Recording ({clip_seconds}s Pre-Buffer): Microphone\n"
+        f"  [white]6.[/white] Retroactive Recording ({clip_seconds}s Pre-Buffer): System + Microphone\n"
+        "  [white]7.[/white] Back\n"
     )
     console.print(Panel(menu_text, border_style="bright_blue"))
-    return Prompt.ask("Select an option", choices=["1", "2", "3", "4"], default="4")
+    return Prompt.ask(
+        "Select an option",
+        choices=["1", "2", "3", "4", "5", "6", "7"],
+        default="7",
+    )
 
 
 def countdown_timer(seconds: int) -> None:
@@ -99,9 +113,33 @@ def countdown_timer(seconds: int) -> None:
 def handle_screen_recording(config: Config) -> None:
     """Handle the screen recording flow."""
     clear_screen()
-    choice = display_screen_menu()
+    choice = display_screen_menu(config.clip_duration)
 
-    if choice == "4":
+    if choice == "6":
+        return
+
+    if choice in ("4", "5"):
+        record_mic = choice == "4"
+        label = (
+            "Screen + System Audio + Microphone"
+            if record_mic
+            else "Screen + System Audio"
+        )
+        session = ScreenClipSession(
+            config=config,
+            output_folder=config.output_folder,
+            record_system_audio=True,
+            record_mic=record_mic,
+            clip_duration=config.clip_duration,
+        )
+        console.print(f"[cyan]Starting clip buffer ({label})...[/cyan]")
+        if not session.start():
+            console.print(
+                f"[red]Failed to start clip buffer: {session.error or 'unknown error'}[/red]"
+            )
+            Prompt.ask("\nPress Enter to continue")
+            return
+        _live_clip_loop(session, label, interactive=True)
         return
 
     record_system_audio = choice in ("2", "3")
@@ -143,9 +181,35 @@ def handle_screen_recording(config: Config) -> None:
 def handle_audio_recording(config: Config) -> None:
     """Handle the audio recording flow."""
     clear_screen()
-    choice = display_audio_menu()
+    choice = display_audio_menu(config.clip_duration)
 
-    if choice == "4":
+    if choice == "7":
+        return
+
+    if choice in ("4", "5", "6"):
+        record_system = choice in ("4", "6")
+        record_mic = choice in ("5", "6")
+        parts = []
+        if record_system:
+            parts.append("System Audio")
+        if record_mic:
+            parts.append("Microphone")
+        label = " + ".join(parts)
+        session = AudioClipSession(
+            config=config,
+            output_folder=config.output_folder,
+            record_system=record_system,
+            record_mic=record_mic,
+            clip_duration=config.clip_duration,
+        )
+        console.print(f"[cyan]Starting audio clip buffer ({label})...[/cyan]")
+        if not session.start():
+            console.print(
+                f"[red]Failed to start audio clip buffer: {session.error or 'unknown error'}[/red]"
+            )
+            Prompt.ask("\nPress Enter to continue")
+            return
+        _live_clip_loop(session, label, interactive=True)
         return
 
     record_system = choice in ("1", "3")
@@ -358,6 +422,150 @@ def _live_audio_loop(
         _show_save_result(final_path, output_path, interactive)
 
 
+def _live_clip_loop(
+    session,
+    label: str,
+    *,
+    duration: Optional[float] = None,
+    interactive: bool = True,
+) -> None:
+    """Run retroactive pre-buffer (Phase 1) and carry-on continuous recording (Phase 2)."""
+    clear_screen()
+    start_requested = False
+    previous_usr1 = None
+    usr1_available = hasattr(signal, "SIGUSR1")
+    if usr1_available:
+        def _on_usr1(_signum, _frame):
+            nonlocal start_requested
+            start_requested = True
+
+        try:
+            previous_usr1 = signal.signal(signal.SIGUSR1, _on_usr1)
+        except (OSError, ValueError):
+            usr1_available = False
+
+    started_at = time.monotonic()
+
+    def _finish_and_save() -> None:
+        clear_screen()
+        console.print("[cyan]Stopping and saving continuous recording...[/cyan]")
+        expected = str(
+            Path(session.output_folder)
+            / generate_filename(session.config.filename_format, session.extension)
+        )
+        final_path = session.stop_and_save()
+        _show_save_result(final_path, expected, interactive=interactive)
+
+    try:
+        while session.is_running:
+            elapsed_total = time.monotonic() - started_at
+            if duration is not None and elapsed_total >= duration:
+                _finish_and_save()
+                return
+
+            if start_requested:
+                start_requested = False
+                if not session.is_recording_forward:
+                    session.promote_to_recording()
+
+            max_sec = int(session.clip_duration)
+            if session.is_recording_forward:
+                pre_sec = int(session.prebuffer_seconds)
+                fwd_sec = session.recording_elapsed_seconds
+                paused = session.is_paused
+                status_icon = (
+                    "[bold yellow]⏸  Paused[/bold yellow]"
+                    if paused
+                    else "[bold red]●  Recording (with pre-buffer)[/bold red]"
+                )
+                status_lines = [
+                    f"{status_icon} [dim]({label})[/dim]",
+                    "",
+                    "  [bold]Pre-Buffered[/bold]",
+                    f"  [white]{pre_sec}s[/white]",
+                    "",
+                    "  [bold]Recording Elapsed[/bold]",
+                    f"  [white]{format_duration(fwd_sec)}[/white]",
+                    "",
+                    "  [bold]Total Length[/bold]",
+                    f"  [white]{format_duration(pre_sec + fwd_sec)}[/white]",
+                    "",
+                    "[dim]─────────────────────────────[/dim]",
+                    (
+                        "  [cyan]P[/cyan] = Pause    [cyan]S[/cyan] = Stop & Save"
+                        if interactive
+                        else "  Ctrl+C = Stop & Save"
+                    ),
+                ]
+                border = "yellow" if paused else "red"
+            else:
+                cached = int(session.cached_seconds)
+                status_lines = [
+                    f"[bold cyan]●  Pre-Buffering[/bold cyan] [dim]({label})[/dim]",
+                    "",
+                    "  [bold]Cached Window[/bold]",
+                    f"  [white]{cached}s / {max_sec}s[/white]",
+                    "",
+                    "[dim]─────────────────────────────[/dim]",
+                    (
+                        f"  [cyan]R[/cyan] = Start Recording (keep last {max_sec}s & carry on)    [cyan]S[/cyan] = Cancel"
+                        if interactive
+                        else f"  SIGUSR1 = Start Recording (keep last {max_sec}s)    Ctrl+C = Cancel"
+                    ),
+                ]
+                border = "cyan"
+
+            clear_screen()
+            console.print(Panel("\n".join(status_lines), border_style=border))
+
+            start_wait = time.time()
+            while time.time() - start_wait < 0.5:
+                if start_requested:
+                    break
+                key = read_key(0.05)
+                if not interactive:
+                    continue
+                if not session.is_recording_forward:
+                    if key == "r":
+                        session.promote_to_recording()
+                        break
+                    if key == "s":
+                        clear_screen()
+                        console.print("[cyan]Pre-buffer cancelled.[/cyan]")
+                        session.stop()
+                        return
+                else:
+                    if key == "p":
+                        session.pause()
+                        break
+                    if key == "s":
+                        _finish_and_save()
+                        return
+
+        clear_screen()
+        if session.error:
+            console.print(f"[red]Pre-buffer stopped unexpectedly: {session.error}[/red]")
+        if session.is_recording_forward:
+            _finish_and_save()
+        else:
+            session.stop()
+            if not interactive:
+                raise RuntimeError("Pre-buffer stopped before recording started.")
+    except KeyboardInterrupt:
+        if session.is_recording_forward or not interactive:
+            _finish_and_save()
+        else:
+            clear_screen()
+            console.print("[cyan]Pre-buffer cancelled.[/cyan]")
+            session.stop()
+    finally:
+        if usr1_available and previous_usr1 is not None:
+            try:
+                signal.signal(signal.SIGUSR1, previous_usr1)
+            except (OSError, ValueError):
+                pass
+
+
 def _show_save_result(
     final_path: Optional[str],
     expected_path: str,
@@ -517,6 +725,8 @@ def run_cli_recording(
     record_mic: bool,
     duration: Optional[float],
     region: Optional[tuple[int, int, int, int]],
+    clip: bool = False,
+    clip_duration: Optional[int] = None,
 ) -> None:
     """Run one recording without the menu for scripts and terminal use."""
     if not check_ffmpeg():
@@ -528,6 +738,50 @@ def run_cli_recording(
         )
 
     output_folder = ensure_output_folder(config.output_folder)
+
+    if clip:
+        effective_clip_duration = (
+            config.clip_duration if clip_duration is None else clip_duration
+        )
+        if screen:
+            session = ScreenClipSession(
+                config=config,
+                output_folder=output_folder,
+                record_system_audio=record_system,
+                record_mic=record_mic,
+                clip_duration=effective_clip_duration,
+                region=region,
+            )
+            label = "Screen"
+            if record_system:
+                label += " + System Audio"
+            if record_mic:
+                label += " + Microphone"
+        else:
+            session = AudioClipSession(
+                config=config,
+                output_folder=output_folder,
+                record_system=record_system,
+                record_mic=record_mic,
+                clip_duration=effective_clip_duration,
+            )
+            parts = []
+            if record_system:
+                parts.append("System Audio")
+            if record_mic:
+                parts.append("Microphone")
+            label = " + ".join(parts) or "Audio"
+
+        console.print(
+            f"[cyan]Starting clip buffer ({label}, up to {effective_clip_duration}s)...[/cyan]"
+        )
+        if not session.start():
+            raise RuntimeError(
+                session.error or "Could not initialize or start clip buffer"
+            )
+        _live_clip_loop(session, label, duration=duration, interactive=False)
+        return
+
     extension = "mp4" if screen else "mp3"
     filename = generate_filename(config.filename_format, extension)
     output_path = str(unique_output_path(output_folder, filename))
