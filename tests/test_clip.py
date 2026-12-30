@@ -322,12 +322,46 @@ class ClipSessionTests(unittest.TestCase):
                         with patch.object(clip.subprocess, "Popen", side_effect=fake_popen):
                             self.assertTrue(session._start_pipeline())
 
-            wf_cmd = seen_cmds[0]
+            wf_cmd = next(c for c in seen_cmds if c[0] == "wf-recorder")
             self.assertEqual(wf_cmd[0], "wf-recorder")
             self.assertNotIn("threads=1", wf_cmd)
             self.assertNotIn("filter_threads=1", wf_cmd)
             self.assertIn("threads=0", wf_cmd)
             self.assertIn("preset=ultrafast", wf_cmd)
+
+    def test_wayland_save_concat_trims_leading_audio_offset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            v_chunk = p / "chunk_00000.mkv"
+            a_chunk = p / "achunk_00000.mka"
+            v_chunk.write_bytes(b"v")
+            a_chunk.write_bytes(b"a")
+            out = p / "out.mp4"
+
+            session = ScreenClipSession(Config(output_folder=tmp), output_folder=tmp)
+            session._temp_dir = p
+            session._first_audio_at = 10.0
+            session._first_video_at = 11.5
+
+            seen = []
+
+            def fake_run(cmd, **kwargs):
+                seen.append(cmd)
+                out.write_bytes(b"ok")
+                return type("_Res", (), {"returncode": 0, "stderr": ""})()
+
+            with patch.object(clip.subprocess, "run", side_effect=fake_run):
+                result = session._save_concat(
+                    [ChunkRecord(path=v_chunk, duration=5.0, created_at=time.time())],
+                    0.0,
+                    out,
+                )
+
+            self.assertEqual(result, str(out))
+            cmd = seen[0]
+            self.assertIn("-ss", cmd)
+            self.assertIn("1.500", cmd)
+            self.assertIn("copy", cmd)
 
     def test_failed_start_cleans_temp_dir(self):
         with tempfile.TemporaryDirectory() as tmp:

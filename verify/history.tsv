@@ -68,3 +68,9 @@ ts	id	event	commit	hash	note	result
 2026-12-30T08:40:58Z	clip-duration-bound	sync	18a5810	cc503e0645d6ca28	Preserve audio chunks on failed save in decoupled Wayland segmenter	holds
 2026-12-30T08:40:58Z	ring-buffer-bound	sync	18a5810	b272b7a673b42d44	Preserve audio chunks on failed save in decoupled Wayland segmenter	holds
 2026-12-30T08:40:58Z	promote-cleanup	sync	18a5810	b272b7a673b42d44	Preserve audio chunks on failed save in decoupled Wayland segmenter	holds
+2026-12-30T08:55:23Z	clip-duration-bound	run	e0e2f62	4d0ecbbb53df8783	exit 0, 0.1 s	holds
+2026-12-30T08:55:23Z	ring-buffer-bound	run	e0e2f62	c6d0e07df5189060	exit 0, 0.1 s	holds
+2026-12-30T08:55:23Z	promote-cleanup	run	e0e2f62	c6d0e07df5189060	exit 0, 0.1 s	holds
+2026-12-30T08:55:23Z	clip-duration-bound	sync	e0e2f62	4d0ecbbb53df8783	Start audio first and compensate measured A/V startup offset	holds
+2026-12-30T08:55:23Z	ring-buffer-bound	sync	e0e2f62	c6d0e07df5189060	Start audio first and compensate measured A/V startup offset	holds
+2026-12-30T08:55:23Z	promote-cleanup	sync	e0e2f62	c6d0e07df5189060	Start audio first and compensate measured A/V startup offset	holds

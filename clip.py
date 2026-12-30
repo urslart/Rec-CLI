@@ -571,6 +571,8 @@ class ScreenClipSession(_BaseClipSession):
         self._ffmpeg_process: Optional[subprocess.Popen] = None
         self._audio_ffmpeg_process: Optional[subprocess.Popen] = None
         self._audio_ffmpeg_log_path: Optional[Path] = None
+        self._first_audio_at: Optional[float] = None
+        self._first_video_at: Optional[float] = None
         self._feeder_thread: Optional[threading.Thread] = None
         self._feeder_stop = threading.Event()
         self._capture_monitor: Optional[dict[str, int]] = None
@@ -662,90 +664,12 @@ class ScreenClipSession(_BaseClipSession):
             if not shutil.which("wf-recorder"):
                 self._error = "wf-recorder was not found on PATH."
                 return False
-            wf_cmd = [
-                "wf-recorder",
-                "-y",
-                "-D",
-                "-r",
-                str(fps),
-                "-c",
-                "libx264",
-                "-p",
-                f"crf={crf}",
-                "-p",
-                "preset=ultrafast",
-                "-p",
-                "tune=zerolatency",
-                "-p",
-                "threads=0",
-                "-m",
-                "matroska",
-                "-f",
-                "/dev/stdout",
-            ]
-            if self.region:
-                x, y, w, h = self.region
-                wf_cmd += ["-g", f"{x},{y} {w}x{h}"]
-            wf_log = self._temp_dir / "wf_stderr.log"
-            ff_log = self._temp_dir / "ffmpeg_stderr.log"
-            self._wf_log_path = wf_log
-            self._ffmpeg_log_path = ff_log
-            wf_err_f = open(wf_log, "wb")
-            ff_err_f = open(ff_log, "wb")
-            try:
-                self._wf_process = subprocess.Popen(
-                    wf_cmd,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=wf_err_f,
-                )
-            except OSError as exc:
-                wf_err_f.close()
-                ff_err_f.close()
-                self._error = f"Could not start wf-recorder: {exc}"
-                return False
 
-            # Decouple video segmenter from PipeWire audio so pulse I/O never
-            # backpressures wf-recorder's stdout pipe (keeps full 60 fps).
-            ff_cmd = [
-                "ffmpeg",
-                "-y",
-                "-f",
-                "matroska",
-                "-i",
-                "pipe:0",
-                "-map",
-                "0:v",
-                "-c:v",
-                "copy",
-                "-f",
-                "segment",
-                "-segment_time",
-                f"{self.chunk_seconds:.3f}",
-                "-reset_timestamps",
-                "1",
-                seg_pattern,
-            ]
-            try:
-                self._ffmpeg_process = subprocess.Popen(
-                    ff_cmd,
-                    stdin=self._wf_process.stdout,
-                    stdout=subprocess.DEVNULL,
-                    stderr=ff_err_f,
-                )
-                if self._wf_process.stdout is not None:
-                    self._wf_process.stdout.close()
-            except OSError as exc:
-                wf_err_f.close()
-                ff_err_f.close()
-                self._error = f"Could not start ffmpeg segmenter: {exc}"
-                _stop_process_gracefully(self._wf_process)
-                self._wf_process = None
-                return False
-            finally:
-                wf_err_f.close()
-                ff_err_f.close()
+            self._first_audio_at = None
+            self._first_video_at = None
 
+            # Start audio first and wait for the first audio bytes so video
+            # does not run ahead of PipeWire/PulseAudio startup latency.
             if audio_inputs:
                 a_seg_pattern = str(self._temp_dir / "achunk_%05d.mka")
                 a_log = self._temp_dir / "audio_ffmpeg_stderr.log"
@@ -789,15 +713,125 @@ class ScreenClipSession(_BaseClipSession):
                 except OSError as exc:
                     a_err_f.close()
                     self._error = f"Could not start ffmpeg audio segmenter: {exc}"
-                    _stop_process_gracefully(self._wf_process)
-                    _stop_process_gracefully(self._ffmpeg_process)
-                    self._wf_process = None
-                    self._ffmpeg_process = None
                     return False
                 finally:
                     a_err_f.close()
 
-            time.sleep(0.35)
+                first_a = self._temp_dir / "achunk_00000.mka"
+                deadline = time.monotonic() + 2.5
+                while time.monotonic() < deadline:
+                    if self._audio_ffmpeg_process.poll() is not None:
+                        tail = _read_log_tail(a_log)
+                        self._error = (
+                            f"Wayland audio capture exited immediately (audio: {tail})"
+                            if tail
+                            else "Wayland audio capture exited immediately."
+                        )
+                        self._audio_ffmpeg_process = None
+                        return False
+                    if first_a.exists() and first_a.stat().st_size > 0:
+                        self._first_audio_at = time.monotonic()
+                        break
+                    time.sleep(0.05)
+
+            wf_cmd = [
+                "wf-recorder",
+                "-y",
+                "-D",
+                "-r",
+                str(fps),
+                "-c",
+                "libx264",
+                "-p",
+                f"crf={crf}",
+                "-p",
+                "preset=ultrafast",
+                "-p",
+                "tune=zerolatency",
+                "-p",
+                "threads=0",
+                "-m",
+                "matroska",
+                "-f",
+                "/dev/stdout",
+            ]
+            if self.region:
+                x, y, w, h = self.region
+                wf_cmd += ["-g", f"{x},{y} {w}x{h}"]
+            wf_log = self._temp_dir / "wf_stderr.log"
+            ff_log = self._temp_dir / "ffmpeg_stderr.log"
+            self._wf_log_path = wf_log
+            self._ffmpeg_log_path = ff_log
+            wf_err_f = open(wf_log, "wb")
+            ff_err_f = open(ff_log, "wb")
+            try:
+                self._wf_process = subprocess.Popen(
+                    wf_cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=wf_err_f,
+                )
+            except OSError as exc:
+                wf_err_f.close()
+                ff_err_f.close()
+                self._error = f"Could not start wf-recorder: {exc}"
+                _stop_process_gracefully(self._audio_ffmpeg_process)
+                self._audio_ffmpeg_process = None
+                return False
+
+            # Decouple video segmenter from PipeWire audio so pulse I/O never
+            # backpressures wf-recorder's stdout pipe (keeps full 60 fps).
+            ff_cmd = [
+                "ffmpeg",
+                "-y",
+                "-f",
+                "matroska",
+                "-i",
+                "pipe:0",
+                "-map",
+                "0:v",
+                "-c:v",
+                "copy",
+                "-f",
+                "segment",
+                "-segment_time",
+                f"{self.chunk_seconds:.3f}",
+                "-reset_timestamps",
+                "1",
+                seg_pattern,
+            ]
+            try:
+                self._ffmpeg_process = subprocess.Popen(
+                    ff_cmd,
+                    stdin=self._wf_process.stdout,
+                    stdout=subprocess.DEVNULL,
+                    stderr=ff_err_f,
+                )
+                if self._wf_process.stdout is not None:
+                    self._wf_process.stdout.close()
+            except OSError as exc:
+                wf_err_f.close()
+                ff_err_f.close()
+                self._error = f"Could not start ffmpeg segmenter: {exc}"
+                _stop_process_gracefully(self._wf_process)
+                _stop_process_gracefully(self._audio_ffmpeg_process)
+                self._wf_process = None
+                self._audio_ffmpeg_process = None
+                return False
+            finally:
+                wf_err_f.close()
+                ff_err_f.close()
+
+            first_v = self._temp_dir / f"chunk_00000.{self.segment_extension}"
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline:
+                if self._wf_process.poll() is not None or self._ffmpeg_process.poll() is not None:
+                    break
+                if first_v.exists() and first_v.stat().st_size > 0:
+                    self._first_video_at = time.monotonic()
+                    break
+                time.sleep(0.05)
+
             wf_dead = self._wf_process.poll() is not None
             ff_dead = self._ffmpeg_process.poll() is not None
             af_dead = (
@@ -1081,22 +1115,18 @@ class ScreenClipSession(_BaseClipSession):
             v_concat.write_text("\n".join(v_lines) + "\n", encoding="utf-8")
             a_concat.write_text("\n".join(a_lines) + "\n", encoding="utf-8")
 
-            cmd = [
-                "ffmpeg",
-                "-y",
-                "-f",
-                "concat",
-                "-safe",
-                "0",
-                "-i",
-                str(v_concat),
-                "-f",
-                "concat",
-                "-safe",
-                "0",
-                "-i",
-                str(a_concat),
-            ]
+            av_offset = 0.0
+            if self._first_video_at is not None and self._first_audio_at is not None:
+                av_offset = self._first_video_at - self._first_audio_at
+
+            cmd = ["ffmpeg", "-y"]
+            if av_offset < -0.05:
+                cmd += ["-ss", f"{abs(av_offset):.3f}"]
+            cmd += ["-f", "concat", "-safe", "0", "-i", str(v_concat)]
+            if av_offset > 0.05:
+                cmd += ["-ss", f"{av_offset:.3f}"]
+            cmd += ["-f", "concat", "-safe", "0", "-i", str(a_concat)]
+
             if trim_start > 0.05:
                 cmd += [
                     "-ss",
@@ -1113,6 +1143,22 @@ class ScreenClipSession(_BaseClipSession):
                     "aac",
                     "-b:a",
                     "192k",
+                ]
+            elif av_offset > 0.05:
+                # Re-encode only the trimmed audio stream so video stays copy-fast.
+                cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k"]
+            elif av_offset < -0.05:
+                cmd += [
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    get_quality_preset(self.config.quality),
+                    "-crf",
+                    str(get_quality_crf(self.config.quality)),
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "copy",
                 ]
             else:
                 cmd += ["-c", "copy"]
