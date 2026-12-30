@@ -329,7 +329,7 @@ class ClipSessionTests(unittest.TestCase):
             self.assertIn("threads=0", wf_cmd)
             self.assertIn("preset=ultrafast", wf_cmd)
 
-    def test_wayland_save_concat_trims_leading_audio_offset(self):
+    def test_wayland_save_concat_aligns_by_probed_media_durations(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             v_chunk = p / "chunk_00000.mkv"
@@ -340,8 +340,6 @@ class ClipSessionTests(unittest.TestCase):
 
             session = ScreenClipSession(Config(output_folder=tmp), output_folder=tmp)
             session._temp_dir = p
-            session._first_audio_at = 10.0
-            session._first_video_at = 11.5
 
             seen = []
 
@@ -350,12 +348,16 @@ class ClipSessionTests(unittest.TestCase):
                 out.write_bytes(b"ok")
                 return type("_Res", (), {"returncode": 0, "stderr": ""})()
 
-            with patch.object(clip.subprocess, "run", side_effect=fake_run):
-                result = session._save_concat(
-                    [ChunkRecord(path=v_chunk, duration=5.0, created_at=time.time())],
-                    0.0,
-                    out,
-                )
+            def fake_probe(path):
+                return 11.5 if path == a_chunk else 10.0
+
+            with patch.object(clip, "_probe_media_duration", side_effect=fake_probe):
+                with patch.object(clip.subprocess, "run", side_effect=fake_run):
+                    result = session._save_concat(
+                        [ChunkRecord(path=v_chunk, duration=5.0, created_at=time.time())],
+                        0.0,
+                        out,
+                    )
 
             self.assertEqual(result, str(out))
             cmd = seen[0]
